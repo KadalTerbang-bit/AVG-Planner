@@ -191,9 +191,12 @@
     let head = m[1].trim(), rest = m[2];
     let ticker = '', name = head;
     const tm = /(?:^|\s)[^A-Za-z0-9\s]?([A-Za-z0-9!|]{2,5})[)\]}.,]?\s*[-–—~«»:]+\s*(.+)$/.exec(head);
+    const loose = tm ? null : /^(.*?)(\S+)\s+[-–—]+\s+([A-Za-z].+)$/.exec(head);   // e.g. "v)C| - Victoria ..."
+    if (loose) name = loose[3].trim();
     if (tm) {
       name = tm[2].trim();
-      const t = tm[1].toUpperCase().split('').map(c => TICKER_FIX[c] || c).join('');
+      // Real tickers are all capitals; mixed case ("viCl") means OCR garbled it -> re-read later
+      const t = tm[1].split('').map(c => TICKER_FIX[c] || c).join('');
       if (/^[A-Z]{4}$/.test(t)) ticker = t;
     }
     name = name.replace(/^[^A-Za-z]+/, '').replace(/\s+/g, ' ').replace(/\bT[a-z0-9]{1,2}[a-z]?\.?$/, 'Tbk.').trim();
@@ -203,7 +206,7 @@
       const nn = normName(name);
       let bestK = null, bestS = 0;
       for (const k of known) { const s = similar(nn, normName(k.name)); if (s > bestS) { bestS = s; bestK = k; } }
-      if (bestK && bestS >= 0.7 && (!ticker || bestS >= 0.85)) { if (ticker !== bestK.ticker) fromName = true; ticker = bestK.ticker; }
+      if (bestK && bestS >= 0.7 && !ticker) { if (ticker !== bestK.ticker) fromName = true; ticker = bestK.ticker; }
     }
     return { ticker, name, rest, fromName };
   }
