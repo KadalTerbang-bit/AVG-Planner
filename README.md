@@ -21,11 +21,16 @@ Service workers need https, so the app must be served from a web address once. A
 In this folder: `python -m http.server 8000`, then open http://localhost:8000 (localhost counts as secure).
 
 ## Updating
-After changing any file, raise `VERSION` in `sw.js` (e.g. `avgplanner-v2`) so installed copies refresh.
+Upload the changed files to the repository (Add file → Upload files; same names overwrite).
+Installed copies pick up changes to index.html / parser.js the next time they open online.
+If you change anything in `vendor/` or `icons/`, also raise `VERSION` in `sw.js`.
 
 ## Files
 - `index.html` – app UI and calculations
-- `parser.js` – reads the "Formula Perhitungan" report layout from OCR text and cross-checks
-  each row (Avg × Volume + Fee = Stock Value)
+- `parser.js` – reads both report layouts ("Formula Perhitungan" and "Mapping Rumus Perhitungan")
+  from OCR text. Numbers are matched to columns using the report's own formulas
+  (Avg × Volume = Stock Value, Close × Volume = Market Value, Market − Stock Value = Gain),
+  so a single misread number is rebuilt from the others. Tickers that OCR garbles are
+  recovered from company names seen in earlier scans.
 - `sw.js` – offline caching
 - `vendor/` – Tesseract.js 5.1.1 engine + English model (Apache-2.0)

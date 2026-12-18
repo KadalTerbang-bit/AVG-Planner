@@ -175,7 +175,7 @@ const num = el => { const v = parseFloat(el.value); return isFinite(v) ? v : NaN
 const abs = p => new URL(p, location.href).href;
 
 /* ---------------- State ---------------- */
-const DEFAULT = { holdings: [], sel: -1, buys: [{ price: '', lots: '' }], bfee: 0.17, sfee: 0.27, feeInAvg: true, precise: true };
+const DEFAULT = { holdings: [], known: [], sel: -1, buys: [{ price: '', lots: '' }], bfee: 0.17, sfee: 0.27, feeInAvg: true, precise: true };
 let S = DEFAULT;
 try { const saved = JSON.parse(localStorage.getItem('avgPlanner') || 'null'); if (saved) S = Object.assign({}, DEFAULT, saved); } catch (e) {}
 function save() {
@@ -186,7 +186,7 @@ function save() {
 }
 
 /* ---------------- OCR ---------------- */
-let workerPromise = null;
+let workerPromise = null, currentPass = null;
 function getWorker() {
   if (!workerPromise) {
     workerPromise = (async () => {
@@ -198,7 +198,10 @@ function getWorker() {
         workerBlobURL: false,   // keep worker same-origin so the service worker serves it offline
         cacheMethod: 'none',
         logger: m => {
-          if (m.status === 'recognizing text') setProgress(0.25 + 0.75 * m.progress, 'Reading numbers…');
+          if (m.status === 'recognizing text') {
+            const P = currentPass || { i: 0, n: 1, msg: 'Reading numbers…' };
+            setProgress(0.1 + 0.9 * (P.i + m.progress) / P.n, P.msg);
+          }
           else if (/load|initializ/i.test(m.status)) setProgress(0.15 * (m.progress || 0.5), 'Loading OCR engine…');
         }
       });
@@ -216,19 +219,29 @@ function setProgress(p, msg) {
   if (msg) $('status').textContent = msg;
 }
 
-// Upscale + greyscale (+ invert dark-mode screenshots) so small table text reads cleanly
-function preprocess(img) {
-  const target = img.width < 1600 ? 2 : img.width < 2600 ? 1.6 : 1;
-  const scale = Math.min(target, 4800 / img.width);
+// Resize to a target width (small table text needs upscaling), greyscale,
+// invert dark-mode screenshots, and optionally binarize (Otsu) for a second opinion.
+function preprocess(img, targetW, binarize) {
+  const scale = Math.max(1, Math.min(5, targetW / img.width));
   const c = document.createElement('canvas');
   c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
   const g = c.getContext('2d', { willReadFrequently: true });
-  g.imageSmoothingQuality = 'high';
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
   g.drawImage(img, 0, 0, c.width, c.height);
-  const d = g.getImageData(0, 0, c.width, c.height), a = d.data;
-  let sum = 0;
-  for (let i = 0; i < a.length; i += 4) { const y = 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2]; a[i] = a[i + 1] = a[i + 2] = y; sum += y; }
-  if (sum / (a.length / 4) < 110) for (let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = 255 - a[i];
+  const d = g.getImageData(0, 0, c.width, c.height), a = d.data, n = a.length / 4;
+  const hist = new Uint32Array(256); let sum = 0;
+  for (let i = 0; i < a.length; i += 4) { const y = (0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2]) | 0; a[i] = y; hist[y]++; sum += y; }
+  const invert = sum / n < 110;
+  let thr = -1;
+  if (binarize) { // Otsu threshold
+    let wB = 0, sB = 0, best = 0, tot = 0; for (let t = 0; t < 256; t++) tot += t * hist[t];
+    for (let t = 0; t < 256; t++) { wB += hist[t]; if (!wB) continue; const wF = n - wB; if (!wF) break; sB += t * hist[t];
+      const mB = sB / wB, mF = (tot - sB) / wF, v = wB * wF * (mB - mF) * (mB - mF); if (v > best) { best = v; thr = t; } }
+  }
+  for (let i = 0; i < a.length; i += 4) {
+    let y = a[i]; if (thr >= 0) y = y > thr ? 255 : 0; if (invert) y = 255 - y;
+    a[i] = a[i + 1] = a[i + 2] = y;
+  }
   g.putImageData(d, 0, 0);
   return c;
 }
@@ -240,32 +253,85 @@ function loadImage(file) {
   });
 }
 
+// Tickers confirmed earlier, used to recover a ticker OCR garbled from the company name
+function learnTickers(list) {
+  S.known = S.known || [];
+  for (const h of list) {
+    if (!/^[A-Z]{4}$/.test(h.ticker) || !h.name || h.name === 'Manual entry') continue;
+    const i = S.known.findIndex(k => k.ticker === h.ticker);
+    if (i >= 0) S.known[i].name = h.name; else S.known.push({ ticker: h.ticker, name: h.name });
+  }
+  if (S.known.length > 300) S.known = S.known.slice(-300);
+}
+
+const rowKey = h => (h.name || '').toLowerCase().replace(/[^a-z]/g, '').slice(0, 10) || h.ticker;
+const rowScore = h => (h.verified ? 3 : h.repaired ? 2 : 0) + (h.tickerMissing ? 0 : 0.5);
+
+// Several OCR passes; each row keeps its best reading. Later passes only run if needed.
+const PASSES = [
+  { w: 2600, bin: false, psm: '6', msg: 'Reading numbers…' },
+  { w: 3600, bin: false, psm: '6', msg: 'Double-checking at higher zoom…' },
+  { w: 3000, bin: true,  psm: '4', msg: 'Trying sharper contrast…' }
+];
+
 async function scan(file) {
   if (!file) return;
   $('status').textContent = ''; setProgress(0.03, 'Preparing image…');
+  $('rawBox').open = false;
   try {
     const { img, url } = await loadImage(file);
     $('thumb').src = url; $('thumb').style.display = 'block';
-    const canvas = preprocess(img);
     const w = await getWorker();
-    const { data } = await w.recognize(canvas);
-    $('raw').textContent = data.text; $('rawBox').style.display = 'block';
-    const { holdings, cash } = PortfolioParser.parseReport(data.text);
+    const merged = new Map(); let cash = NaN, texts = [];
+    for (let p = 0; p < PASSES.length; p++) {
+      const P = PASSES[p];
+      currentPass = { i: p, n: PASSES.length, msg: P.msg };
+      await w.setParameters({ tessedit_pageseg_mode: P.psm, preserve_interword_spaces: '1' });
+      const { data } = await w.recognize(preprocess(img, Math.max(P.w, img.width), P.bin));
+      texts.push(`--- pass ${p + 1} ---\n` + data.text);
+      const res = PortfolioParser.parseReport(data.text, S.known || []);
+      if (isFinite(res.cash) && !isFinite(cash)) cash = res.cash;
+      for (const h of res.holdings) {
+        // the same row read in another pass may have a slightly different OCR'd name
+        let k = rowKey(h);
+        for (const [mk, mh] of merged) {
+          if ((h.ticker !== '????' && h.ticker === mh.ticker) ||
+              PortfolioParser.similar(PortfolioParser.normName(h.name), PortfolioParser.normName(mh.name)) >= 0.6) { k = mk; break; }
+        }
+        const old = merged.get(k);
+        if (!old || rowScore(h) > rowScore(old)) {
+          if (old && h.tickerMissing && !old.tickerMissing) { h.ticker = old.ticker; h.tickerMissing = false; }
+          merged.set(k, h);
+        } else if (old.tickerMissing && !h.tickerMissing) { old.ticker = h.ticker; old.tickerMissing = false; }
+      }
+      const rows = [...merged.values()];
+      if (rows.length && rows.every(h => h.verified && !h.tickerMissing)) break;   // good enough, stop early
+    }
+    currentPass = null;
+    $('raw').textContent = texts.join('\n'); $('rawBox').style.display = 'block';
+    const holdings = [...merged.values()];
     setProgress(1);
     if (!holdings.length) {
-      $('status').innerHTML = '<span class="warnc">No stock rows recognised.</span> Check the raw text below, or enter the position manually.';
+      S.holdings = []; S.sel = -1;
+      ['tk', 'close', 'avg', 'shares'].forEach(id => $(id).value = '');
+      renderHoldings(); recalc();
+      $('status').innerHTML = '<span class="warnc">No stock rows recognised.</span> Try a sharper or less cropped screenshot, check the raw text below, or enter the position manually.';
+      $('rawBox').open = true;
       return;
     }
     S.holdings = holdings;
+    learnTickers(holdings.filter(h => !h.tickerMissing && (h.verified || h.repaired)));
     if (isFinite(cash)) $('cash').value = cash;
-    const ok = holdings.filter(h => h.verified).length;
+    const ok = holdings.filter(h => h.verified || h.repaired).length;
     $('status').innerHTML = `Found <b>${holdings.length}</b> holding(s)` + (isFinite(cash) ? ` and cash <b>${nf(cash)}</b>` : '') +
       ` · <span class="${ok === holdings.length ? 'good' : 'warnc'}">${ok}/${holdings.length} passed cross-check</span>`;
     selectHolding(0);
+    if (holdings[0].tickerMissing) { $('tk').focus(); $('tk').select(); }
   } catch (err) {
     console.error(err);
     $('status').innerHTML = '<span class="bad">OCR failed:</span> ' + (err && err.message || err);
   } finally {
+    currentPass = null;
     setTimeout(() => { $('prog').style.display = 'none'; }, 600);
   }
 }
@@ -285,7 +351,7 @@ function renderHoldings() {
       <div class="tk">${h.ticker}</div>
       <div class="meta"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${h.name || ''}</div>
         Avg <b>${nf(h.avg, 2)}</b> · Close <b>${nf(h.close)}</b> · <b>${nf(h.volume / 100)}</b> lot</div>
-      ${h.manual ? '<span class="badge ok">manual</span>' : h.verified ? '<span class="badge ok">✓ checked</span>' : '<span class="badge warn">⚠ verify</span>'}
+      ${h.tickerMissing && (h.verified || h.repaired) ? '<span class="badge warn">enter ticker</span>' : h.manual ? '<span class="badge ok">manual</span>' : h.verified ? '<span class="badge ok">✓ checked</span>' : h.repaired ? '<span class="badge ok" title="A misread number was rebuilt from the other columns">↻ rebuilt</span>' : '<span class="badge warn">⚠ verify</span>'}
     </div>`).join('');
   box.querySelectorAll('.holding').forEach(el => el.onclick = () => selectHolding(+el.dataset.i));
 }
@@ -308,7 +374,10 @@ $('manualBtn').onclick = () => {
 // Keep the selected holding in sync with edits in step 3
 ['tk', 'close', 'avg', 'shares'].forEach(id => $(id).addEventListener('input', () => {
   const h = S.holdings[S.sel]; if (!h) return;
-  h.ticker = $('tk').value.toUpperCase().trim() || h.ticker; h.close = num($('close'));
+  const t = $('tk').value.toUpperCase().trim();
+  if (t) h.ticker = t;
+  if (/^[A-Z]{4}$/.test(t) && h.tickerMissing) { h.tickerMissing = false; learnTickers([h]); }
+  h.close = num($('close'));
   const newAvg = num($('avg')), newVol = num($('shares'));
   if (newAvg !== h.avg || newVol !== h.volume) { h.preciseAvg = NaN; h.verified = false; h.manual = true; }
   h.avg = newAvg; h.volume = newVol;
@@ -336,7 +405,7 @@ $('atClose').onclick = () => {
 /* ---------------- Calculation ---------------- */
 function currentAvg() {
   const h = S.holdings[S.sel];
-  const usePrecise = S.precise && h && h.verified && isFinite(h.preciseAvg) && Math.abs(h.preciseAvg - h.avg) > 1e-9;
+  const usePrecise = S.precise && h && (h.verified || h.repaired) && isFinite(h.preciseAvg) && Math.abs(h.preciseAvg - h.avg) > 1e-9;
   return usePrecise ? h.preciseAvg : num($('avg'));
 }
 
@@ -345,10 +414,10 @@ function recalc() {
   S.feeInAvg = $('feeInAvg').checked; S.precise = $('precise').checked;
 
   const h = S.holdings[S.sel];
-  const showPrecise = h && h.verified && isFinite(h.preciseAvg) && Math.abs(h.preciseAvg - h.avg) > 0.0005;
+  const showPrecise = h && (h.verified || h.repaired) && isFinite(h.preciseAvg) && Math.abs(h.preciseAvg - h.avg) > 0.0005;
   $('preciseWrap').style.display = showPrecise ? 'flex' : 'none';
   if (showPrecise) $('preciseVal').textContent = nf(h.preciseAvg, 4);
-  $('checkWarn').style.display = h && !h.verified && !h.manual ? 'block' : 'none';
+  $('checkWarn').style.display = h && !h.verified && !h.repaired && !h.manual ? 'block' : 'none';
 
   const sh = num($('shares'));
   $('sharesHint').innerHTML = isFinite(sh) ? `= ${nf(sh / 100, sh % 100 ? 2 : 0)} lot` + (sh % 100 ? ' <span class="warnc">(not a whole lot)</span>' : '') : '';
@@ -434,6 +503,9 @@ renderHoldings(); renderBuys(); recalc();
 
 /* ---------------- Offline (service worker) ---------------- */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  // reload once when an updated version takes over (not on the very first install)
+  let reloaded = false; const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
   navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(async () => {
     const keys = await caches.keys();
     const c = keys.length ? await caches.open(keys.find(k => k.startsWith('avgplanner')) || keys[0]) : null;
