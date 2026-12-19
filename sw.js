@@ -2,11 +2,11 @@
 // App files (index.html, parser.js, ...) are fetched fresh when online so updates arrive automatically;
 // the large OCR files are served from the device cache.
 // Bump VERSION whenever you change files in vendor/ or icons/.
-const VERSION = 'avgplanner-v2';
+const VERSION = 'avgplanner-v3';
 const ASSETS = [
   './', './index.html', './parser.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png',
-  './vendor/tesseract.min.js', './vendor/worker.min.js',
+  './vendor/tesseract.min.js', './vendor/worker.min.js', './vendor/exceljs.min.js',
   './vendor/core/tesseract-core-simd-lstm.wasm.js',
   './vendor/core/tesseract-core-lstm.wasm.js',
   './vendor/lang/eng.traineddata.gz'

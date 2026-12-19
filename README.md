@@ -33,4 +33,5 @@ If you change anything in `vendor/` or `icons/`, also raise `VERSION` in `sw.js`
   so a single misread number is rebuilt from the others. Tickers that OCR garbles are
   recovered from company names seen in earlier scans.
 - `sw.js` – offline caching
+- Buy planner (size tranches by lots, % of cash or Rp amount), sell planner (lots, % of position or Rp to raise), and Excel export (ExcelJS, MIT licence) with a Buy Plan and a Sell Plan sheet
 - `vendor/` – Tesseract.js 5.1.1 engine + English model (Apache-2.0)
