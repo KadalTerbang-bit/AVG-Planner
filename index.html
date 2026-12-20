@@ -137,6 +137,33 @@
       <div class="callout" id="checkWarn">⚠ The numbers for this row didn't pass the cross-check (Avg × Volume ≠ Stock Value). Compare them with the screenshot before relying on the result.</div>
     </section>
 
+    <!-- Smart planner -->
+    <section class="card span2" id="smartCard">
+      <h2>⚡ Smart planner</h2>
+      <div class="hint" style="margin:-4px 0 10px">Set a target and a price ladder. The app spreads lots over the tranches, following IDX tick sizes (fraksi harga), then fills the buy or sell planner for you.</div>
+      <div class="fields">
+        <div><label>Plan for</label><select id="smSide"><option value="buy">Buy plan</option><option value="sell">Sell plan</option></select></div>
+        <div class="full"><label id="smTargetLbl">Cash to use</label>
+          <div style="display:flex;gap:6px"><input id="smTarget" type="number" inputmode="decimal" step="any" style="flex:1;min-width:0">
+          <select id="smTargetMode" style="width:110px"><option value="amt">Rp</option><option value="pct">% cash</option></select></div></div>
+        <div><label>Anchor</label><select id="smAnchor"><option value="start">Starting price</option><option value="end">Ending price</option></select></div>
+        <div><label id="smPriceLbl">Starting price</label>
+          <div style="display:flex;gap:6px"><input id="smPrice" type="number" inputmode="decimal" step="any" style="flex:1;min-width:0"><button class="btn small" id="smClose" type="button">Close</button></div></div>
+        <div><label>Tranches</label><input id="smN" type="number" inputmode="numeric" min="1" max="30" step="1"></div>
+        <div><label>Ticks between tranches</label><input id="smTicks" type="number" inputmode="numeric" min="1" step="1"></div>
+        <div class="full"><label>Split</label><select id="smSplit">
+          <option value="equal">Equal amount per tranche</option>
+          <option value="lots">Equal lots per tranche</option>
+          <option value="pyramid">Pyramid (more at better prices)</option></select></div>
+      </div>
+      <div id="smTickHint" class="hint" style="margin-top:8px"></div>
+      <div id="smOut" style="margin-top:6px"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" id="smApply" disabled>Apply to buy planner</button>
+      </div>
+      <div id="smWarn" class="callout"></div>
+    </section>
+
     <!-- 4. Buy planner -->
     <section class="card">
       <h2><span class="step">4</span>Buy planner</h2>
@@ -216,7 +243,7 @@ const num = el => { const v = parseFloat(el.value); return isFinite(v) ? v : NaN
 const abs = p => new URL(p, location.href).href;
 
 /* ---------------- State ---------------- */
-const DEFAULT = { holdings: [], known: [], sel: -1, buys: [{ price: '', mode: 'lots', value: '' }], sells: [{ price: '', mode: 'pct', value: '' }], sellBase: 'current', bfee: 0.17, sfee: 0.27, feeInAvg: true, precise: true };
+const DEFAULT = { holdings: [], known: [], sel: -1, buys: [{ price: '', mode: 'lots', value: '' }], sells: [{ price: '', mode: 'pct', value: '' }], sellBase: 'current', smart: { side: 'buy', target: '', targetMode: 'amt', anchor: 'start', price: '', n: '5', ticks: '2', split: 'equal' }, bfee: 0.17, sfee: 0.27, feeInAvg: true, precise: true };
 let S = DEFAULT;
 try { const saved = JSON.parse(localStorage.getItem('avgPlanner') || 'null'); if (saved) S = Object.assign({}, DEFAULT, saved); } catch (e) {}
 function save() {
@@ -459,6 +486,166 @@ $('manualBtn').onclick = () => {
   renderHoldings();
 }));
 
+/* ---------------- IDX tick sizes (fraksi harga) ---------------- */
+// BEI: < 200 → 1 · 200–<500 → 2 · 500–<2.000 → 5 · 2.000–<5.000 → 10 · ≥ 5.000 → 25
+function tickSize(p) { return p < 200 ? 1 : p < 500 ? 2 : p < 2000 ? 5 : p < 5000 ? 10 : 25; }
+function isValidTick(p) { if (!(p >= 1)) return false; const t = tickSize(p); return Math.abs(p / t - Math.round(p / t)) < 1e-9; }
+function snapTick(p, dir) {           // dir: -1 down, +1 up, 0 nearest
+  if (!(p > 0)) return NaN;
+  if (isValidTick(p)) return p;
+  const t = tickSize(p), lo = Math.floor(p / t) * t, hi = lo + t;
+  const up = isValidTick(hi) ? hi : Math.ceil(p / tickSize(hi)) * tickSize(hi);
+  return dir < 0 ? Math.max(1, lo) : dir > 0 ? up : (p - lo <= up - p ? Math.max(1, lo) : up);
+}
+function stepTicks(p, n) {            // move n ticks (negative = down), switching tick size at band edges
+  let x = p;
+  for (let i = 0; i < Math.abs(n); i++) x = n > 0 ? x + tickSize(x) : x - tickSize(x - 1e-6);
+  return x >= 1 ? x : NaN;
+}
+function ticksBetween(a, b) {         // signed number of ticks from a to b (both valid ticks)
+  let n = 0, x = a;
+  while (x < b - 1e-9 && n < 100000) { x += tickSize(x); n++; }
+  while (x > b + 1e-9 && n > -100000) { x -= tickSize(x - 1e-6); n--; }
+  return n;
+}
+const tickNote = p => isValidTick(p) ? '' : `${nfa(p)} is not a valid IDX price (tick Rp ${tickSize(p)}) → use ${nf(snapTick(p, -1))} or ${nf(snapTick(p, 1))}`;
+
+/* ---------------- Smart planner ---------------- */
+let SMART = null;   // latest generated ladder
+
+function smartLadder(side, anchor, price, n, k) {
+  const start = snapTick(price, 0);
+  const dirFirst = side === 'buy' ? -1 : 1;     // buys step down, sells step up
+  const prices = [];
+  if (anchor === 'start') { let p = start; for (let i = 0; i < n; i++) { prices.push(p); p = stepTicks(p, dirFirst * k); if (!isFinite(p)) break; } }
+  else { let p = start; for (let i = 0; i < n; i++) { prices.unshift(p); p = stepTicks(p, -dirFirst * k); if (!isFinite(p)) break; } }
+  return { prices, snapped: start !== price ? start : null };
+}
+
+function smartAllocate(side, prices, target, split, unit, maxLots) {
+  const n = prices.length;
+  // weights: equal, or pyramid = bigger size at better prices (lower for buys, higher for sells)
+  let w = prices.map(() => 1);
+  if (split === 'pyramid') {
+    const order = prices.map((p, i) => i).sort((a, b) => side === 'buy' ? prices[b] - prices[a] : prices[a] - prices[b]);
+    order.forEach((idx, rank) => { w[idx] = rank + 1; });
+  }
+  const ws = w.reduce((a, b) => a + b, 0);
+  const u = prices.map(unit);                    // cash per lot (buy: incl. fee; sell: net of fee)
+  let lots;
+  if (split === 'lots') {
+    const L = Math.floor(target / u.reduce((a, b) => a + b, 0));
+    lots = prices.map(() => L);
+  } else lots = prices.map((p, i) => Math.floor(target * w[i] / ws / u[i]));
+  const total = () => lots.reduce((s, l, i) => s + l * u[i], 0);
+  const lotSum = () => lots.reduce((a, b) => a + b, 0);
+  const deficit = i => split === 'lots' ? -lots[i] : target * w[i] / ws - lots[i] * u[i];
+  if (side === 'buy') {
+    // use leftover cash: add a lot where the tranche is furthest below its share, while it still fits
+    for (let guard = 0; guard < 100000; guard++) {
+      const left = target - total();
+      const cands = prices.map((p, i) => i).filter(i => u[i] <= left + 1e-6);
+      if (!cands.length) break;
+      cands.sort((a, b) => deficit(b) - deficit(a));
+      lots[cands[0]]++;
+    }
+  } else {
+    // reach the target: add lots until net proceeds ≥ target (or the position runs out)
+    for (let guard = 0; guard < 100000 && total() < target - 1e-6; guard++) {
+      if (isFinite(maxLots) && lotSum() >= maxLots) break;
+      const cands = prices.map((p, i) => i).sort((a, b) => deficit(b) - deficit(a));
+      lots[cands[0]]++;
+    }
+    if (isFinite(maxLots)) while (lotSum() > maxLots) {   // trim from the worst-priced tranche first
+      const i = prices.map((p, j) => j).filter(j => lots[j] > 0).sort((a, b) => prices[a] - prices[b])[0];
+      lots[i]--;
+    }
+  }
+  return { lots, u, total: total(), lotSum: lotSum() };
+}
+
+function smartCalc() {
+  const sm = S.smart;
+  const side = sm.side, cash = num($('cash')), bf = (parseFloat($('bfee').value) || 0) / 100, sf = (parseFloat($('sfee').value) || 0) / 100;
+  // labels
+  $('smTargetLbl').textContent = side === 'buy' ? 'Cash to use' : 'Target net proceeds';
+  $('smTargetMode').style.display = side === 'buy' ? '' : 'none';
+  $('smPriceLbl').textContent = (sm.anchor === 'start' ? 'Starting price' : 'Ending price') + (side === 'buy' ? (sm.anchor === 'start' ? ' (highest buy)' : ' (lowest buy)') : (sm.anchor === 'start' ? ' (lowest sell)' : ' (highest sell)'));
+  $('smApply').textContent = side === 'buy' ? 'Apply to buy planner' : 'Apply to sell planner';
+
+  const price = parseFloat(sm.price), n = Math.min(30, Math.max(1, Math.floor(parseFloat(sm.n) || 0))), k = Math.max(1, Math.floor(parseFloat(sm.ticks) || 0));
+  let target = parseFloat(sm.target);
+  if (side === 'buy' && sm.targetMode === 'pct') target = isFinite(cash) ? cash * target / 100 : NaN;
+  const warn = [];
+  SMART = null; $('smApply').disabled = true;
+  if (price > 0) $('smTickHint').innerHTML = `Tick at ${nf(snapTick(price, 0))}: <b>Rp ${tickSize(snapTick(price, 0))}</b>` + (k ? ` · ${k} tick${k > 1 ? 's' : ''} ≈ Rp ${nf(Math.abs(stepTicks(snapTick(price, 0), (side === 'buy' ? -1 : 1) * k) - snapTick(price, 0)))} between tranches` : '');
+  else $('smTickHint').textContent = '';
+  if (!(price > 0) || !(n >= 1) || !(target > 0)) {
+    $('smOut').innerHTML = `<div class="empty">${side === 'buy' && sm.targetMode === 'pct' && !isFinite(cash) ? 'Enter cash available in step 3 to use % of cash.' : 'Enter a target, a price, the number of tranches and the tick gap.'}</div>`;
+    $('smWarn').style.display = 'none'; return;
+  }
+  const { prices, snapped } = smartLadder(side, sm.anchor, price, n, k);
+  if (snapped) warn.push(`${nfa(price)} isn't a valid IDX price, so the ladder starts from ${nf(snapped)}.`);
+  if (prices.length < n) warn.push(`Only ${prices.length} tranche(s) fit before the price reaches Rp 1.`);
+
+  let maxLots = Infinity;
+  if (side === 'sell' && LAST) maxLots = Math.floor((LAST.after ? LAST.B.totSh : LAST.S0) / 100);
+  const unit = side === 'buy' ? (p => p * 100 * (1 + bf)) : (p => p * 100 * (1 - sf));
+  const A = smartAllocate(side, prices, target, sm.split, unit, maxLots);
+
+  if (side === 'buy') {
+    if (isFinite(cash) && target > cash + 0.5) warn.push(`Target ${nf(target)} is more than the cash available (${nf(cash)}).`);
+    if (A.lots.some(l => l === 0)) warn.push('Some tranches got 0 lot: the target is too small for this many tranches.');
+  } else {
+    if (A.total < target - 1e-6) warn.push(`The position (${nf(maxLots)} lot) isn't enough to raise ${nf(target)} at these prices.`);
+    if (A.lots.some(l => l === 0)) warn.push('Some tranches got 0 lot: the target is too small for this many tranches.');
+  }
+
+  const avg = LAST ? (side === 'sell' && LAST.after ? LAST.baseAvg : LAST.A) : NaN;
+  const rows = prices.map((p, i) => {
+    const lots = A.lots[i], shs = lots * 100, gross = p * shs;
+    const fee = gross * (side === 'buy' ? bf : sf), amount = side === 'buy' ? gross + fee : gross - fee;
+    const pl = side === 'sell' && avg > 0 ? amount - avg * shs : NaN;
+    return { p, lots, amount, pl, ticks: ticksBetween(prices[0], p) };
+  });
+  SMART = { side, rows };
+  $('smApply').disabled = !rows.some(r => r.lots > 0);
+
+  const tot = rows.reduce((s, r) => s + r.amount, 0), lotsTot = rows.reduce((s, r) => s + r.lots, 0);
+  const avgPrice = lotsTot ? rows.reduce((s, r) => s + r.p * r.lots, 0) / lotsTot : NaN;
+  const plTot = rows.reduce((s, r) => s + (isFinite(r.pl) ? r.pl : 0), 0);
+  $('smOut').innerHTML = `
+    <div class="stats">
+      <div class="stat"><div class="k">${side === 'buy' ? 'Cash used' : 'Net proceeds'}</div><div class="v">${nf(tot)}</div><div class="s">target ${nf(target)} · ${side === 'buy' ? nf(target - tot) + ' left over' : (tot >= target ? '+' + nf(tot - target) + ' over' : nf(tot - target) + ' short')}</div></div>
+      <div class="stat"><div class="k">Total lots</div><div class="v">${nf(lotsTot)} lot</div><div class="s">avg ${side === 'buy' ? 'buy' : 'sell'} price ${nf(avgPrice, 2)}</div></div>
+    </div>
+    <div class="tscroll"><table><thead><tr><th>#</th><th>Price</th><th>Ticks</th><th>Lots</th><th>${side === 'buy' ? 'Cash used' : 'Net proceeds'}</th>${side === 'sell' ? '<th>P/L</th>' : ''}</tr></thead><tbody>
+      ${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${nf(r.p)}</td><td>${r.ticks > 0 ? '+' : ''}${r.ticks}</td><td>${nf(r.lots)}</td><td>${nf(r.amount)}</td>${side === 'sell' ? `<td class="${r.pl >= 0 ? 'good' : 'bad'}">${nf(r.pl)}</td>` : ''}</tr>`).join('')}
+      <tr class="tot"><td>Σ</td><td></td><td></td><td>${nf(lotsTot)}</td><td>${nf(tot)}</td>${side === 'sell' ? `<td class="${plTot >= 0 ? 'good' : 'bad'}">${nf(plTot)}</td>` : ''}</tr>
+    </tbody></table></div>`;
+  $('smWarn').style.display = warn.length ? 'block' : 'none';
+  $('smWarn').innerHTML = warn.map(x => '⚠ ' + x).join('<br>');
+}
+
+function bindSmart() {
+  const map = { smSide: 'side', smTarget: 'target', smTargetMode: 'targetMode', smAnchor: 'anchor', smPrice: 'price', smN: 'n', smTicks: 'ticks', smSplit: 'split' };
+  for (const id in map) {
+    $(id).value = S.smart[map[id]];
+    $(id).addEventListener(id === 'smTarget' || id === 'smPrice' || id === 'smN' || id === 'smTicks' ? 'input' : 'change', () => {
+      S.smart[map[id]] = $(id).value; smartCalc(); save();
+    });
+  }
+  $('smClose').onclick = () => { const c = num($('close')); if (isFinite(c)) { S.smart.price = String(c); $('smPrice').value = c; smartCalc(); save(); } };
+  $('smApply').onclick = () => {
+    if (!SMART) return;
+    const list = SMART.rows.filter(r => r.lots > 0).map(r => ({ price: String(r.p), mode: 'lots', value: String(r.lots) }));
+    if (SMART.side === 'buy') { S.buys = list; renderBuys(); } else { S.sells = list; renderSells(); }
+    recalc();
+    const target = SMART.side === 'buy' ? 'resultCard' : 'sellResult';
+    $(target).scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+}
+
 /* ---------------- Tranche rows (buy + sell) ---------------- */
 const BUY_MODES  = [['lots', 'Lots'], ['pct', '% cash'], ['amt', 'Rp']];
 const SELL_MODES = [['lots', 'Lots'], ['pct', '% pos.'], ['amt', 'Rp']];
@@ -583,10 +770,11 @@ function recalc() {
   B.rows.forEach(r => {
     const el = $('buyInfo' + r.i); if (!el) return;
     if (r.skip) { el.innerHTML = r.note ? `<span class="warnc">${r.note}</span>` : ''; return; }
-    el.innerHTML = r.mode === 'lots'
+    const tn = tickNote(r.p);
+    el.innerHTML = (tn ? `<span class="warnc">⚠ ${tn}</span><br>` : '') + (r.mode === 'lots'
       ? `Cash used <b>${nf(r.cashUsed)}</b> (incl. fee ${nf(r.fee)})` + (isFinite(cash) ? ` · ${nf(r.cashUsed / cash * 100, 1)}% of cash` : '')
       : `→ <b>${nf(r.lots)} lot</b> · cash used <b>${nf(r.cashUsed)}</b> of ${nf(r.alloc)}` + (r.lots ? ` · ${nf(r.left)} unused` : '') +
-        (r.note ? ` · <span class="warnc">${r.note}</span>` : '');
+        (r.note ? ` · <span class="warnc">${r.note}</span>` : ''));
   });
   const bw = [];
   if (B.pctSum > 100) bw.push(`Tranches allocate ${nf(B.pctSum, 1)}% of cash (more than 100%).`);
@@ -609,7 +797,7 @@ function recalc() {
         <div class="stat"><div class="k">Total position</div><div class="v">${nf(B.totSh / 100)} lot</div><div class="s">+${nf(B.addSh / 100)} lot bought</div></div>
         <div class="stat"><div class="k">Cash needed</div><div class="v">${nf(B.used)}</div><div class="s">incl. fee ${nf(B.fees)}</div></div>
         <div class="stat"><div class="k">Cash after buy</div><div class="v ${isFinite(B.cashAfter) ? (B.cashAfter < 0 ? 'bad' : 'good') : ''}">${isFinite(cash) ? nf(B.cashAfter) : '–'}</div><div class="s">${isFinite(cash) ? (B.cashAfter < 0 ? 'Not enough cash' : 'from ' + nf(cash)) : 'enter cash in step 3'}</div></div>
-        <div class="stat"><div class="k">Break-even sell price</div><div class="v">${nf(breakEven, 2)}</div><div class="s">${isFinite(toBE) ? pct(toBE) + ' from close' : 'after sell fee'}</div></div>
+        <div class="stat"><div class="k">Break-even sell price</div><div class="v">${nf(snapTick(breakEven + 1e-9, 1))}</div><div class="s">exact ${nf(breakEven, 2)}${isFinite(close) && close > 0 ? ' · ' + (isValidTick(close) ? ticksBetween(close, snapTick(breakEven + 1e-9, 1)) + ' ticks / ' : '') + pct(snapTick(breakEven + 1e-9, 1) / close - 1) + ' from close' : ''}</div></div>
         <div class="stat"><div class="k">P/L at close, after buy</div><div class="v ${plAtClose >= 0 ? 'good' : 'bad'}">${nf(plAtClose)}</div><div class="s">${isFinite(plOld) ? 'now ' + nf(plOld) + ' (net of sell fee)' : ''}</div></div>
         <div class="stat"><div class="k">Avg of new buys</div><div class="v">${nf(B.gross / B.addSh, 2)}</div><div class="s">${nf(B.gross / B.addSh * (1 + bf), 2)} incl. fee</div></div>
       </div>
@@ -630,7 +818,8 @@ function recalc() {
   SP.rows.forEach(r => {
     const el = $('sellInfo' + r.i); if (!el) return;
     if (r.skip) { el.innerHTML = ''; return; }
-    el.innerHTML = (r.mode === 'lots' ? '' : `→ <b>${nf(r.lots)} lot</b> · `) +
+    const tn = tickNote(r.p);
+    el.innerHTML = (tn ? `<span class="warnc">⚠ ${tn}</span><br>` : '') + (r.mode === 'lots' ? '' : `→ <b>${nf(r.lots)} lot</b> · `) +
       `net proceeds <b>${nf(r.net)}</b> · P/L <b class="${r.pl >= 0 ? 'good' : 'bad'}">${nf(r.pl)}</b> (${pct(r.ret)})` +
       (r.note ? ` · <span class="warnc">${r.note}</span>` : '');
   });
@@ -664,6 +853,7 @@ function recalc() {
   $('sellResult').innerHTML = so;
 
   LAST = { tk, A, S0, close, cash, bf, sf, feeInAvg: S.feeInAvg, B, SP, after, baseSh, baseAvg, baseCash };
+  if (typeof smartCalc === 'function' && S.smart) smartCalc();
   reverse(A, S0, bf);
   save();
 }
@@ -879,6 +1069,8 @@ S.buys = (S.buys || []).map(b => b.mode ? b : { price: b.price || '', mode: 'lot
 if (!S.buys.length) S.buys = [{ price: '', mode: 'lots', value: '' }];
 if (!S.sells || !S.sells.length) S.sells = [{ price: '', mode: 'pct', value: '' }];
 $('sellBase').value = S.sellBase || 'current';
+S.smart = Object.assign({}, DEFAULT.smart, S.smart || {});
+bindSmart();
 renderHoldings(); renderBuys(); renderSells(); recalc();
 
 /* ---------------- Offline (service worker) ---------------- */

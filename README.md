@@ -34,4 +34,5 @@ If you change anything in `vendor/` or `icons/`, also raise `VERSION` in `sw.js`
   recovered from company names seen in earlier scans.
 - `sw.js` – offline caching
 - Buy planner (size tranches by lots, % of cash or Rp amount), sell planner (lots, % of position or Rp to raise), and Excel export (ExcelJS, MIT licence) with a Buy Plan and a Sell Plan sheet
+- Smart planner: target cash (buy) or net proceeds (sell), start/end price, number of tranches and tick gap; follows IDX tick sizes (fraksi harga) and fills the planners
 - `vendor/` – Tesseract.js 5.1.1 engine + English model (Apache-2.0)
