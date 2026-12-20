@@ -262,20 +262,36 @@
     return out;
   }
 
+  // Multi-account reports have one section per broker/account:
+  //   "A. Trust Sekuritas" / "PT Nusantara Gemilang Optima" / "Securities : Trust Sekuritas" ... rows ... "Grand Total ..."
   function parseReport(text, known) {
     const lines = String(text || '').split(/\r?\n/);
     const holdings = [];
-    let cash = NaN;
+    let cash = NaN, section = '', owner = '', sectionNo = 0, grandTotal = null;
     for (const line of lines) {
+      const sec = /^\s*([A-Z])\s*[.)]\s+([A-Za-z][\w .&-]{1,40})\s*$/.exec(line);
+      if (sec && !/[\d]{3}/.test(line)) { section = sec[2].trim(); owner = ''; sectionNo++; continue; }
+      const own = /^\s*(PT|CV)\.?\s+[A-Za-z][A-Za-z .&-]{2,60}$/i.exec(line);
+      if (own && section) { owner = line.trim().replace(/\s+/g, ' '); continue; }
+      const brk = /^\s*(Securities|Sekuritas|Broker)\s*[:;]\s*(.+)$/i.exec(line);
+      if (brk) { if (!section) { section = brk[2].trim(); sectionNo++; } continue; }
+      if (/\bGrand\s*Total\b/i.test(line)) {
+        const n = numbersIn(line);
+        if (n.length >= 3) grandTotal = { volume: n[0], stockValue: n[1], marketValue: n[2], gain: n[3] };
+        continue;
+      }
       if (/RDN|Cash Balance|Available/i.test(line) && !/[A-Z]{4}\s*[-–—]\s*[A-Za-z]/.test(line)) {
         const big = numbersIn(line).filter(v => v >= 1000);
         if (big.length) cash = big[big.length - 1];
         continue;
       }
       const r = parseLine(line, known);
-      if (r && !holdings.some(h => h.ticker === r.ticker && h.ticker !== '????')) holdings.push(r);
+      if (!r) continue;
+      if (section) { r.section = section; r.owner = owner; r.sectionNo = sectionNo; }
+      // the same stock may appear once per account; only skip true duplicates within one section
+      if (!holdings.some(h => h.ticker === r.ticker && h.ticker !== '????' && (h.sectionNo || 0) === (r.sectionNo || 0))) holdings.push(r);
     }
-    return { holdings, cash };
+    return { holdings, cash, grandTotal };
   }
 
   // Quality score of a parse, used to pick the best of several OCR passes

@@ -299,6 +299,8 @@ const I18N = {
     'Add buy tranche: <b>{p}</b> · <b>{s}</b>': 'Tambah tahap beli: <b>{p}</b> · <b>{s}</b>',
     'Add sell tranche: <b>{p}</b> · <b>{s}</b>': 'Tambah tahap jual: <b>{p}</b> · <b>{s}</b>',
     'Remove the last buy tranche': 'Hapus tahap beli terakhir',
+    ' in <b>{a}</b> accounts': ' di <b>{a}</b> akun',
+    'All accounts ({n})': 'Semua akun ({n})',
     'Remove the last sell tranche': 'Hapus tahap jual terakhir',
     'of cash': 'dari kas',
     'of position': 'dari posisi'

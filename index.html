@@ -401,6 +401,27 @@ async function rereadTicker(w, canvas, data, h, psm) {
   finally { await w.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: '' }); }
 }
 
+// Same stock held in several accounts: add a combined line (total shares, total cost / total shares)
+function addCombined(list, grandTotal) {
+  const groups = {};
+  for (const h of list) if (!h.tickerMissing && (h.sectionNo || 0) > 0) (groups[h.ticker] = groups[h.ticker] || []).push(h);
+  const out = [];
+  for (const tk in groups) {
+    const g = groups[tk];
+    if (g.length < 2) continue;
+    const vol = g.reduce((s, h) => s + (h.volume || 0), 0);
+    const cost = g.reduce((s, h) => s + (isFinite(h.stockValue) ? h.stockValue : h.avg * h.volume), 0);
+    const mv = g.reduce((s, h) => s + (isFinite(h.marketValue) ? h.marketValue : h.close * h.volume), 0);
+    const c = { ticker: tk, name: g[0].name, combined: true, accounts: g.length, volume: vol, stockValue: cost, marketValue: mv,
+                avg: Math.round(cost / vol * 100) / 100, preciseAvg: cost / vol, close: g[0].close,
+                verified: g.every(h => h.verified || h.repaired), repaired: false, sectionNo: 0 };
+    // cross-check against the report's Grand Total when the report holds only this stock
+    if (grandTotal && Object.keys(groups).length === 1) c.grandOk = Math.abs(grandTotal.volume - vol) < 1 && Math.abs(grandTotal.stockValue - cost) < 2;
+    out.push(c);
+  }
+  return out.concat(list);
+}
+
 const rowKey = h => (h.name || '').toLowerCase().replace(/[^a-z]/g, '').slice(0, 10) || h.ticker;
 const rowScore = h => (h.verified ? 3 : h.repaired ? 2 : 0) + (h.tickerMissing ? 0 : 0.5);
 
@@ -419,7 +440,7 @@ async function scan(file) {
     const { img, url } = await loadImage(file);
     $('thumb').src = url; $('thumb').style.display = 'block';
     const w = await getWorker();
-    const merged = new Map(); let cash = NaN, texts = [];
+    const merged = new Map(); let cash = NaN, texts = [], grandTotal = null;
     for (let p = 0; p < PASSES.length; p++) {
       const P = PASSES[p];
       currentPass = { i: p, n: PASSES.length, msg: t(P.msg) };
@@ -430,10 +451,13 @@ async function scan(file) {
       const res = PortfolioParser.parseReport(data.text, S.known || []);
       for (const h of res.holdings) if (h.tickerMissing) await rereadTicker(w, canvas, data, h, P.psm);
       if (isFinite(res.cash) && !isFinite(cash)) cash = res.cash;
+      if (res.grandTotal && !grandTotal) grandTotal = res.grandTotal;
       for (const h of res.holdings) {
-        // the same row read in another pass may have a slightly different OCR'd name
-        let k = rowKey(h);
+        // the same row read in another pass may have a slightly different OCR'd name;
+        // rows in different account sections are always kept apart
+        let k = (h.sectionNo || 0) + '|' + rowKey(h);
         for (const [mk, mh] of merged) {
+          if ((mh.sectionNo || 0) !== (h.sectionNo || 0)) continue;
           if ((h.ticker !== '????' && h.ticker === mh.ticker) ||
               PortfolioParser.similar(PortfolioParser.normName(h.name), PortfolioParser.normName(mh.name)) >= 0.6) { k = mk; break; }
         }
@@ -448,7 +472,13 @@ async function scan(file) {
     }
     currentPass = null;
     $('raw').textContent = texts.join('\n'); $('rawBox').style.display = 'block';
-    const holdings = [...merged.values()];
+    let holdings = [...merged.values()].sort((a, b) => (a.sectionNo || 0) - (b.sectionNo || 0));
+    // a ticker read cleanly in one row fills the same company in rows where OCR garbled it
+    for (const h of holdings) if (h.tickerMissing) {
+      const twin = holdings.find(o => !o.tickerMissing && PortfolioParser.similar(PortfolioParser.normName(o.name), PortfolioParser.normName(h.name)) >= 0.7);
+      if (twin) { h.ticker = twin.ticker; h.tickerMissing = false; }
+    }
+    holdings = addCombined(holdings, grandTotal);
     setProgress(1);
     if (!holdings.length) {
       S.holdings = []; S.sel = -1;
@@ -459,11 +489,12 @@ async function scan(file) {
       return;
     }
     S.holdings = holdings;
-    learnTickers(holdings.filter(h => !h.tickerMissing && (h.verified || h.repaired)));
+    learnTickers(holdings.filter(h => !h.combined && !h.tickerMissing && (h.verified || h.repaired)));
     if (isFinite(cash)) $('cash').value = cash;
-    const ok = holdings.filter(h => h.verified || h.repaired).length;
-    $('status').innerHTML = t('Found <b>{n}</b> holding(s)', { n: holdings.length }) + (isFinite(cash) ? t(' and cash <b>{c}</b>', { c: nf(cash) }) : '') +
-      ` · <span class="${ok === holdings.length ? 'good' : 'warnc'}">${t('{a}/{b} passed cross-check', { a: ok, b: holdings.length })}</span>`;
+    const real = holdings.filter(h => !h.combined), nAcc = new Set(real.map(h => h.sectionNo || 0)).size;
+    const ok = real.filter(h => h.verified || h.repaired).length;
+    $('status').innerHTML = t('Found <b>{n}</b> holding(s)', { n: real.length }) + (nAcc > 1 ? t(' in <b>{a}</b> accounts', { a: nAcc }) : '') + (isFinite(cash) ? t(' and cash <b>{c}</b>', { c: nf(cash) }) : '') +
+      ` · <span class="${ok === holdings.length ? 'good' : 'warnc'}">${t('{a}/{b} passed cross-check', { a: ok, b: real.length })}</span>`;
     selectHolding(0);
     if (holdings[0].tickerMissing) { $('tk').focus(); $('tk').select(); }
   } catch (err) {
@@ -488,7 +519,7 @@ function renderHoldings() {
   box.innerHTML = S.holdings.map((h, i) => `
     <div class="holding ${i === S.sel ? 'sel' : ''}" data-i="${i}">
       <div class="tk">${esc(h.ticker)}</div>
-      <div class="meta"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(h.nameKey ? t(h.nameKey) : h.name)}</div>
+      <div class="meta"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${h.combined ? `<b class="good">Σ ${t('All accounts ({n})', { n: h.accounts })}</b>${h.grandOk ? ' ✓ Grand Total' : ''}` : (h.section ? `<b>${esc(h.section)}</b> · ` : '') + esc(h.nameKey ? t(h.nameKey) : h.name)}</div>
         ${t('Avg')} <b>${nf(h.avg, 2)}</b> · ${t('Close')} <b>${nf(h.close)}</b> · <b>${nf(h.volume / 100)}</b> lot</div>
       ${h.tickerMissing && (h.verified || h.repaired) ? `<span class="badge warn">${t('enter ticker')}</span>` : h.manual ? `<span class="badge ok">${t('manual')}</span>` : h.verified ? `<span class="badge ok">${t('✓ checked')}</span>` : h.repaired ? `<span class="badge ok" title="${t('A misread number was rebuilt from the other columns')}">${t('↻ rebuilt')}</span>` : `<span class="badge warn">${t('⚠ verify')}</span>`}
     </div>`).join('');
