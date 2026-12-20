@@ -27,6 +27,7 @@ If you change anything in `vendor/` or `icons/`, also raise `VERSION` in `sw.js`
 
 ## Files
 - `index.html` – app UI and calculations
+- `i18n.js` – English / Bahasa Indonesia texts (switch in the header; Excel exports follow the chosen language)
 - `parser.js` – reads both report layouts ("Formula Perhitungan" and "Mapping Rumus Perhitungan")
   from OCR text. Numbers are matched to columns using the report's own formulas
   (Avg × Volume = Stock Value, Close × Volume = Market Value, Market − Stock Value = Gain),
