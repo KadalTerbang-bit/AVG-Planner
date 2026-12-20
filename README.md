@@ -27,6 +27,7 @@ If you change anything in `vendor/` or `icons/`, also raise `VERSION` in `sw.js`
 
 ## Files
 - `index.html` – app UI and calculations
+- `assist.js` – voice commands (Web Speech API; on-device when the phone supports it, Google online only after you agree) and hand gestures (MediaPipe Hands, Apache 2.0, runs on the device; files in `vendor/hands/`)
 - `i18n.js` – English / Bahasa Indonesia texts (switch in the header; Excel exports follow the chosen language)
 - `parser.js` – reads both report layouts ("Formula Perhitungan" and "Mapping Rumus Perhitungan")
   from OCR text. Numbers are matched to columns using the report's own formulas

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f172a">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob: data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Average Price Planner</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
@@ -83,6 +83,24 @@
   details{margin-top:10px} summary{cursor:pointer;color:var(--muted);font-size:12px}
   pre{white-space:pre-wrap;font-size:11px;color:var(--muted);background:#0a1324;padding:8px;border-radius:8px;max-height:220px;overflow:auto}
   .empty{color:var(--muted);font-size:13px;padding:6px 0}
+  #assistBar{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));display:flex;gap:10px;z-index:50}
+  .abtn{width:52px;height:52px;border-radius:50%;font-size:22px;padding:0;background:var(--card2);border:1px solid var(--line);box-shadow:0 6px 18px rgba(0,0,0,.45)}
+  .abtn.on{background:var(--accent);border-color:var(--accent)}
+  #micBtn.on{animation:pulse 1.2s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(16,185,129,.6)}100%{box-shadow:0 0 0 16px rgba(16,185,129,0)}}
+  #assistPanel{display:none;position:fixed;left:12px;right:12px;bottom:calc(78px + env(safe-area-inset-bottom));max-width:520px;margin:0 auto;z-index:51;
+    background:#0d1830;border:1px solid var(--accent);border-radius:14px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.55);font-size:14px}
+  .ap-heard{font-style:italic;color:var(--muted);margin:4px 0 6px;word-break:break-word}
+  .ap-desc{font-size:15px}
+  .ap-ex{font-size:12px;color:var(--muted);margin-top:6px}
+  .ap-msg.ok{color:var(--accent2)} .ap-msg.bad{color:#fca5a5}
+  .ap-dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#ef4444;margin-right:4px;animation:pulse 1s infinite}
+  #camBox{display:none;position:fixed;left:12px;bottom:calc(14px + env(safe-area-inset-bottom));width:120px;z-index:49;border-radius:12px;overflow:hidden;border:2px solid var(--accent);background:#000}
+  #camVideo{width:120px;height:90px;object-fit:cover;transform:scaleX(-1);display:block}
+  #camLabel{position:absolute;top:4px;left:6px;font-size:22px;text-shadow:0 1px 4px #000;color:#fff}
+  #camLabel.txt{font-size:11px;background:rgba(0,0,0,.6);padding:1px 5px;border-radius:4px}
+  #camRingWrap{height:5px;background:#0a1324} #camRing{height:100%;width:0;background:var(--accent);transition:width .1s}
+  .wrap{padding-bottom:90px}
   .callout{border-left:3px solid var(--warn);background:#221a08;padding:8px 10px;border-radius:8px;font-size:13px;margin-top:10px;display:none}
 </style>
 </head>
@@ -236,6 +254,15 @@
     </section>
   </div>
   <p class="hint" style="text-align:center;margin-top:18px">IDX lot = 100 shares · Works offline after the first load</p>
+</div>
+
+<!-- Voice + gestures -->
+<div id="assistPanel" data-dyn></div>
+<div id="camBox"><video id="camVideo" playsinline muted></video><div id="camLabel" data-dyn></div><div id="camRingWrap"><div id="camRing"></div></div></div>
+<div id="assistBar">
+  <button class="abtn" id="undoBtn" style="display:none" title="Undo">↶</button>
+  <button class="abtn" id="camBtn" title="Hand gestures">✋</button>
+  <button class="abtn" id="micBtn" title="Voice command">🎤</button>
 </div>
 
 <script src="i18n.js"></script>
@@ -1208,6 +1235,7 @@ function applyLang(lang) {
   document.documentElement.lang = LANG;
   document.title = t('Average Price Planner');
   translateStatic(document.querySelector('.wrap'));
+  [['micBtn', 'Voice command'], ['camBtn', 'Hand gestures'], ['undoBtn', 'Undo']].forEach(([id, k]) => { const el = $(id); if (el) el.title = t(k); });
   $('offline').textContent = t(OFFLINE_TXT[offlineState]);
   renderHoldings(); renderBuys(); renderSells(); recalc();
 }
@@ -1241,5 +1269,6 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   offlineState = 'online'; $('offline').textContent = t('Online only');
 }
 </script>
+<script src="assist.js"></script>
 </body>
 </html>

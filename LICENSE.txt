@@ -1,0 +1,1 @@
+MediaPipe Hands 0.4.1675469240 (npm @mediapipe/hands), Apache License 2.0, Copyright Google LLC.

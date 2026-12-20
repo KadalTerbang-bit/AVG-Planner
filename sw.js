@@ -2,9 +2,9 @@
 // App files (index.html, parser.js, ...) are fetched fresh when online so updates arrive automatically;
 // the large OCR files are served from the device cache.
 // Bump VERSION whenever you change files in vendor/ or icons/.
-const VERSION = 'avgplanner-v4';
+const VERSION = 'avgplanner-v5';
 const ASSETS = [
-  './', './index.html', './i18n.js', './parser.js', './manifest.webmanifest',
+  './', './index.html', './i18n.js', './parser.js', './assist.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png',
   './vendor/tesseract.min.js', './vendor/worker.min.js', './vendor/exceljs.min.js',
   './vendor/core/tesseract-core-simd-lstm.wasm.js',
@@ -29,8 +29,12 @@ self.addEventListener('fetch', e => {
   const isVendor = url.pathname.includes('/vendor/') || url.pathname.includes('/icons/');
 
   if (isVendor) {
-    // cache-first for the big, rarely-changing files
-    e.respondWith(caches.match(req, { ignoreSearch: true }).then(hit => hit || fetch(req)));
+    // cache-first for the big, rarely-changing files; files not precached (hand-tracking model)
+    // are stored the first time they're used, so gestures also work offline afterwards
+    e.respondWith(caches.match(req, { ignoreSearch: true }).then(hit => hit || fetch(req).then(res => {
+      if (res.ok && url.origin === location.origin) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
+      return res;
+    })));
     return;
   }
   // network-first for the app itself (falls back to the cached copy when offline)
