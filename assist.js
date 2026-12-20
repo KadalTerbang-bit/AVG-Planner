@@ -314,9 +314,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
     $('camBtn').classList.add('on');
     showPanel(`<div class="ap-msg">${t('Starting camera and hand tracking… (first time downloads ~13 MB)')}</div>`);
     try {
-      if (!window.Hands) await loadScript('vendor/hands/hands.js');
+      if (!window.Hands) await loadScript('vendor/hands.js');
       if (!hands) {
-        hands = new window.Hands({ locateFile: f => 'vendor/hands/' + f });
+        hands = new window.Hands({ locateFile: f => 'vendor/' + f });
         hands.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
         hands.onResults(onResults);
         await hands.initialize();
