@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f172a">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob: data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Average Price Planner</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
@@ -241,6 +242,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const nf = (v, d = 0) => isFinite(v) ? new Intl.NumberFormat('id-ID', { minimumFractionDigits: d, maximumFractionDigits: d }).format(v) : '–';
+// escape text before it goes into HTML (OCR text and imported files are untrusted)
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const nfa = v => isFinite(v) ? new Intl.NumberFormat('id-ID', { maximumFractionDigits: 4 }).format(v) : '–';
 const pct = v => isFinite(v) ? (v >= 0 ? '+' : '') + nf(v * 100, 2) + '%' : '–';
 const num = el => { const v = parseFloat(el.value); return isFinite(v) ? v : NaN; };
@@ -435,7 +438,7 @@ async function scan(file) {
     if (holdings[0].tickerMissing) { $('tk').focus(); $('tk').select(); }
   } catch (err) {
     console.error(err);
-    $('status').innerHTML = '<span class="bad">OCR failed:</span> ' + (err && err.message || err);
+    $('status').innerHTML = '<span class="bad">OCR failed:</span> ' + esc(err && err.message || err);
   } finally {
     currentPass = null;
     setTimeout(() => { $('prog').style.display = 'none'; }, 600);
@@ -454,8 +457,8 @@ function renderHoldings() {
   if (!S.holdings.length) { box.innerHTML = '<div class="empty">No holdings yet. Scan a screenshot or enter manually.</div>'; return; }
   box.innerHTML = S.holdings.map((h, i) => `
     <div class="holding ${i === S.sel ? 'sel' : ''}" data-i="${i}">
-      <div class="tk">${h.ticker}</div>
-      <div class="meta"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${h.name || ''}</div>
+      <div class="tk">${esc(h.ticker)}</div>
+      <div class="meta"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(h.name)}</div>
         Avg <b>${nf(h.avg, 2)}</b> · Close <b>${nf(h.close)}</b> · <b>${nf(h.volume / 100)}</b> lot</div>
       ${h.tickerMissing && (h.verified || h.repaired) ? '<span class="badge warn">enter ticker</span>' : h.manual ? '<span class="badge ok">manual</span>' : h.verified ? '<span class="badge ok">✓ checked</span>' : h.repaired ? '<span class="badge ok" title="A misread number was rebuilt from the other columns">↻ rebuilt</span>' : '<span class="badge warn">⚠ verify</span>'}
     </div>`).join('');
@@ -661,10 +664,10 @@ function renderTranches(side) {
   const modes = side === 'buy' ? BUY_MODES : SELL_MODES;
   box.innerHTML = list.map((t, i) => `
     <div class="buy">
-      <div><label>${side === 'buy' ? 'Buy' : 'Sell'} price #${i + 1}</label><input type="number" inputmode="decimal" step="any" data-i="${i}" data-k="price" value="${t.price}"></div>
+      <div><label>${side === 'buy' ? 'Buy' : 'Sell'} price #${i + 1}</label><input type="number" inputmode="decimal" step="any" data-i="${i}" data-k="price" value="${esc(t.price)}"></div>
       <div><label>Size by</label><select data-i="${i}" data-k="mode">${modes.map(([v, l]) => `<option value="${v}" ${t.mode === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div><label>${t.mode === 'lots' ? 'Lots' : t.mode === 'pct' ? (side === 'buy' ? '% of cash' : '% of position') : 'Amount (Rp)'}</label>
-        <input type="number" inputmode="decimal" step="any" data-i="${i}" data-k="value" value="${t.value}"></div>
+        <input type="number" inputmode="decimal" step="any" data-i="${i}" data-k="value" value="${esc(t.value)}"></div>
       <button class="btn x" data-del="${i}" title="Remove" ${list.length === 1 ? 'disabled style="opacity:.35"' : ''}>✕</button>
     </div>
     <div class="tinfo" id="${side}Info${i}"></div>`).join('');
@@ -794,7 +797,7 @@ function recalc() {
     const plAtClose = isFinite(close) ? B.totSh * close * (1 - sf) - B.cost : NaN;
     const plOld = isFinite(close) && S0 > 0 ? S0 * close * (1 - sf) - A * S0 : NaN;
     out = `
-      <div class="hint">New average price · ${tk}</div>
+      <div class="hint">New average price · ${esc(tk)}</div>
       <div class="big">${nf(B.newAvg, 2)}</div>
       <div class="delta ${chg <= 0 ? 'good' : 'bad'}">${pct(chg)} vs current ${nfa(A)}</div>
       <div class="stats">
@@ -839,7 +842,7 @@ function recalc() {
   else {
     const remVal = isFinite(close) ? SP.remLots * 100 * close : NaN;
     so = `
-      <div class="hint">Realized P/L · ${tk} · from ${after ? 'position after buys' : 'current position'}</div>
+      <div class="hint">Realized P/L · ${esc(tk)} · from ${after ? 'position after buys' : 'current position'}</div>
       <div class="big ${SP.pl >= 0 ? 'good' : 'bad'}">${SP.pl >= 0 ? '+' : ''}${nf(SP.pl)}</div>
       <div class="delta">${pct(SP.pl / (baseAvg * SP.soldLots * 100))} on cost of shares sold (avg ${nf(baseAvg, 2)})</div>
       <div class="stats">
@@ -1039,7 +1042,7 @@ async function buildWorkbook() {
   const json = JSON.stringify(planSnapshot());
   for (let i = 0, r = 1; i < json.length; i += 30000, r++) hid.getCell(r, 1).value = json.slice(i, i + 30000);
   const buf = await wb.xlsx.writeBuffer();
-  const name = `AVG Plan ${tk} ${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const name = `AVG Plan ${tk.replace(/[^A-Z0-9]/g, '') || 'STOCK'} ${new Date().toISOString().slice(0, 10)}.xlsx`;
   return new File([buf], name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
 
@@ -1055,11 +1058,11 @@ async function exportExcel(share) {
       const url = URL.createObjectURL(file), a = document.createElement('a');
       a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      st.innerHTML = 'Saved <b>' + file.name + '</b> to your Downloads.';
+      st.innerHTML = 'Saved <b>' + esc(file.name) + '</b> to your Downloads.';
     }
   } catch (e) {
     if (e && e.name === 'AbortError') { st.textContent = ''; return; }
-    st.innerHTML = '<span class="bad">Export failed:</span> ' + (e && e.message || e);
+    st.innerHTML = '<span class="bad">Export failed:</span> ' + esc(e && e.message || e);
   }
 }
 $('exportBtn').onclick = () => exportExcel(false);
@@ -1141,18 +1144,38 @@ async function importExcel(file) {
     }
     if (!plan) plan = readVisiblePlan(wb);
     if (!plan) throw new Error('This file has no Buy Plan / Sell Plan sheet. Only Excel files exported by this app can be opened.');
-    applyPlan(plan);
+    applyPlan(plan); plan = cleanPlan(plan);
     $('thumb').style.display = 'none'; $('rawBox').style.display = 'none';
-    $('status').innerHTML = `Loaded plan for <b>${plan.position.ticker || '?'}</b> from <b>${file.name}</b>` +
+    $('status').innerHTML = `Loaded plan for <b>${esc(plan.position.ticker || '?')}</b> from <b>${esc(file.name)}</b>` +
       ` · ${plan.buys.length} buy / ${plan.sells.length} sell tranche(s)` + (exact ? '' : ' <span class="warnc">(read from the visible sheets; check the numbers)</span>');
   } catch (e) {
     console.error(e);
-    $('status').innerHTML = '<span class="bad">Could not open the Excel file:</span> ' + (e && e.message || e);
+    $('status').innerHTML = '<span class="bad">Could not open the Excel file:</span> ' + esc(e && e.message || e);
   }
 }
 
-function applyPlan(p) {
-  const pos = p.position || {}, f = p.fees || {};
+// Imported files are untrusted: keep only well-formed values
+function cleanPlan(p) {
+  const n = v => { const x = typeof v === 'number' ? v : parseFloat(v); return isFinite(x) ? x : NaN; };
+  const numStr = v => { const x = n(v); return isFinite(x) && x >= 0 ? String(x) : ''; };
+  const mode = (m, ok) => ok.includes(m) ? m : ok[0];
+  const tr = (list, ok) => (Array.isArray(list) ? list.slice(0, 50) : []).map(t => ({ price: numStr(t && t.price), mode: mode(t && t.mode, ok), value: numStr(t && t.value) }));
+  const pos = p.position || {}, f = p.fees || {}, sm = p.smart || {};
+  return {
+    position: { ticker: String(pos.ticker || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6),
+                avg: n(pos.avg), shares: n(pos.shares), close: n(pos.close), cash: n(pos.cash) },
+    fees: { buy: n(f.buy), sell: n(f.sell), feeInAvg: typeof f.feeInAvg === 'boolean' ? f.feeInAvg : undefined },
+    buys: tr(p.buys, ['lots', 'pct', 'amt']), sells: tr(p.sells, ['pct', 'lots', 'amt']),
+    sellBase: p.sellBase === 'after' ? 'after' : 'current',
+    smart: p.smart ? { side: sm.side === 'sell' ? 'sell' : 'buy', target: numStr(sm.target), targetMode: sm.targetMode === 'pct' ? 'pct' : 'amt',
+                       anchor: sm.anchor === 'end' ? 'end' : 'start', price: numStr(sm.price), n: numStr(sm.n) || '5', ticks: numStr(sm.ticks) || '2',
+                       split: ['equal', 'lots', 'pyramid'].includes(sm.split) ? sm.split : 'equal' } : null
+  };
+}
+
+function applyPlan(raw) {
+  const p = cleanPlan(raw);
+  const pos = p.position, f = p.fees;
   const fin = v => (typeof v === 'number' && isFinite(v)) ? v : '';
   S.holdings = [{ ticker: pos.ticker || 'NEW', name: 'Imported from Excel', avg: fin(pos.avg) === '' ? NaN : pos.avg,
                   close: fin(pos.close) === '' ? NaN : pos.close, volume: fin(pos.shares) === '' ? NaN : pos.shares, manual: true }];
