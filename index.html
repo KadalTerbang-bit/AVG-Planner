@@ -100,9 +100,13 @@
           📷 Choose screenshot
           <input id="file" type="file" accept="image/*" hidden>
         </label>
+        <label class="btn" style="margin:0;font-size:15px">
+          📄 Open Excel plan
+          <input id="xlsxFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+        </label>
         <button class="btn ghost" id="manualBtn">+ Enter manually</button>
       </div>
-      <div class="hint" style="margin-top:8px">On PC you can also paste a screenshot with <b>Ctrl+V</b>. Everything is processed on this device, and nothing is uploaded.</div>
+      <div class="hint" style="margin-top:8px"><b>Open Excel plan</b> loads a plan exported from this app (yours or someone else's). On PC you can also paste a screenshot with <b>Ctrl+V</b>. Everything is processed on this device, and nothing is uploaded.</div>
       <div class="progress" id="prog"><div></div></div>
       <div id="status"></div>
       <img id="thumb" alt="">
@@ -224,7 +228,7 @@
         <button class="btn primary" id="exportBtn">⬇ Export to Excel</button>
         <button class="btn" id="shareBtn" style="display:none">Share .xlsx</button>
       </div>
-      <div class="hint" style="margin-top:8px">One workbook with a <b>Buy Plan</b> sheet and a <b>Sell Plan</b> sheet. Works offline.</div>
+      <div class="hint" style="margin-top:8px">One workbook with a <b>Buy Plan</b> sheet and a <b>Sell Plan</b> sheet. Works offline. Anyone with this app can open the file again with <b>📄 Open Excel plan</b>.</div>
       <div id="exportStatus" class="hint" style="margin-top:6px"></div>
     </section>
   </div>
@@ -438,7 +442,7 @@ async function scan(file) {
   }
 }
 
-$('file').addEventListener('change', e => { scan(e.target.files[0]); e.target.value = ''; });
+$('file').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f && /\.xlsx$/i.test(f.name)) importExcel(f); else scan(f); });
 window.addEventListener('paste', e => {
   const item = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith('image/'));
   if (item) { e.preventDefault(); scan(item.getAsFile()); }
@@ -1030,6 +1034,10 @@ async function buildWorkbook() {
   } else s.getCell(r, 1).value = 'No sell tranches planned.';
   s.views = [{ state: 'frozen', ySplit: 2, showGridLines: false }];
 
+  // hidden sheet: exact plan as JSON so the app can re-open this file
+  const hid = wb.addWorksheet(PLAN_SHEET); hid.state = 'veryHidden';
+  const json = JSON.stringify(planSnapshot());
+  for (let i = 0, r = 1; i < json.length; i += 30000, r++) hid.getCell(r, 1).value = json.slice(i, i + 30000);
   const buf = await wb.xlsx.writeBuffer();
   const name = `AVG Plan ${tk} ${new Date().toISOString().slice(0, 10)}.xlsx`;
   return new File([buf], name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -1060,6 +1068,108 @@ try {
   if (navigator.canShare && navigator.canShare({ files: [new File(['x'], 't.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })] }))
     $('shareBtn').style.display = '';
 } catch (e) {}
+
+/* ---------------- Excel import (plans exported by this app) ---------------- */
+const PLAN_SHEET = '_plan';   // hidden sheet with the exact plan as JSON
+
+function planSnapshot() {
+  return {
+    app: 'avg-planner', v: 1,
+    position: { ticker: ($('tk').value || '').toUpperCase(), avg: currentAvg(), shares: num($('shares')), close: num($('close')), cash: num($('cash')) },
+    fees: { buy: S.bfee, sell: S.sfee, feeInAvg: S.feeInAvg },
+    buys: S.buys, sells: S.sells, sellBase: S.sellBase || 'current', smart: S.smart
+  };
+}
+
+const cellVal = c => {
+  let v = c && c.value;
+  if (v && typeof v === 'object') v = v.result !== undefined ? v.result : v.richText ? v.richText.map(t => t.text).join('') : v.text !== undefined ? v.text : v;
+  return v;
+};
+const asNum = v => typeof v === 'number' ? v : (typeof v === 'string' && /^[\d.,\s-]+$/.test(v.trim()) ? PortfolioParser.parseChunk(v.trim()) : NaN);
+
+// Fallback for files without the hidden sheet: read the visible Buy Plan / Sell Plan sheets
+function readVisiblePlan(wb) {
+  const out = { position: {}, fees: {}, buys: [], sells: [], sellBase: 'current' };
+  const modeOf = t => /lot/i.test(t) ? 'lots' : /%/.test(t) ? 'pct' : 'amt';
+  function scanSheet(ws, side) {
+    if (!ws) return false;
+    let header = 0;
+    ws.eachRow((row, r) => {
+      const label = String(cellVal(row.getCell(1)) ?? '').trim();
+      const value = cellVal(row.getCell(4));
+      if (!header && label === '#') { header = r; return; }
+      if (!header) {
+        const n = asNum(value);
+        if (/^ticker$/i.test(label)) out.position.ticker = String(value || '').toUpperCase();
+        else if (/^average price$/i.test(label) && side === 'buy') out.position.avg = n;
+        else if (/^volume \(shares\)$/i.test(label)) out.position.shares = n;
+        else if (/^close price$/i.test(label)) out.position.close = n;
+        else if (/^cash available$/i.test(label)) out.position.cash = n;
+        else if (/^buy fee$/i.test(label)) out.fees.buy = n * 100;
+        else if (/^sell fee$/i.test(label)) out.fees.sell = n * 100;
+        else if (/^buy fee in average$/i.test(label)) out.fees.feeInAvg = /yes/i.test(String(value));
+        else if (/^based on$/i.test(label)) out.sellBase = /after/i.test(String(value)) ? 'after' : 'current';
+        else if (/^average price$/i.test(label) && side === 'sell' && !isFinite(out.position.avg)) out.position.avg = n;
+        return;
+      }
+      if (/^total$/i.test(label) || label === '') { header = -1; return; }
+      if (header > 0) {
+        const price = asNum(cellVal(row.getCell(2))), mode = modeOf(String(cellVal(row.getCell(3)) || '')), input = asNum(cellVal(row.getCell(4)));
+        if (price > 0 && input > 0) (side === 'buy' ? out.buys : out.sells).push({ price: String(price), mode, value: String(mode === 'pct' ? Math.round(input * 10000) / 100 : input) });
+      }
+    });
+    return true;
+  }
+  const okB = scanSheet(wb.getWorksheet('Buy Plan'), 'buy');
+  const okS = scanSheet(wb.getWorksheet('Sell Plan'), 'sell');
+  return okB || okS ? out : null;
+}
+
+async function importExcel(file) {
+  $('status').textContent = 'Opening Excel plan…';
+  try {
+    const ExcelJS = await loadExcel();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await file.arrayBuffer());
+    let plan = null, exact = false;
+    const hidden = wb.getWorksheet(PLAN_SHEET);
+    if (hidden) {
+      let txt = '';
+      hidden.eachRow(row => { const v = cellVal(row.getCell(1)); if (typeof v === 'string') txt += v; });
+      try { const p = JSON.parse(txt); if (p && p.app === 'avg-planner') { plan = p; exact = true; } } catch (e) {}
+    }
+    if (!plan) plan = readVisiblePlan(wb);
+    if (!plan) throw new Error('This file has no Buy Plan / Sell Plan sheet. Only Excel files exported by this app can be opened.');
+    applyPlan(plan);
+    $('thumb').style.display = 'none'; $('rawBox').style.display = 'none';
+    $('status').innerHTML = `Loaded plan for <b>${plan.position.ticker || '?'}</b> from <b>${file.name}</b>` +
+      ` · ${plan.buys.length} buy / ${plan.sells.length} sell tranche(s)` + (exact ? '' : ' <span class="warnc">(read from the visible sheets; check the numbers)</span>');
+  } catch (e) {
+    console.error(e);
+    $('status').innerHTML = '<span class="bad">Could not open the Excel file:</span> ' + (e && e.message || e);
+  }
+}
+
+function applyPlan(p) {
+  const pos = p.position || {}, f = p.fees || {};
+  const fin = v => (typeof v === 'number' && isFinite(v)) ? v : '';
+  S.holdings = [{ ticker: pos.ticker || 'NEW', name: 'Imported from Excel', avg: fin(pos.avg) === '' ? NaN : pos.avg,
+                  close: fin(pos.close) === '' ? NaN : pos.close, volume: fin(pos.shares) === '' ? NaN : pos.shares, manual: true }];
+  S.sel = 0;
+  $('tk').value = pos.ticker || ''; $('avg').value = fin(pos.avg); $('shares').value = fin(pos.shares);
+  $('close').value = fin(pos.close); $('cash').value = fin(pos.cash);
+  if (isFinite(f.buy)) $('bfee').value = Math.round(f.buy * 10000) / 10000;
+  if (isFinite(f.sell)) $('sfee').value = Math.round(f.sell * 10000) / 10000;
+  if (typeof f.feeInAvg === 'boolean') $('feeInAvg').checked = f.feeInAvg;
+  S.buys = (p.buys && p.buys.length ? p.buys : [{ price: '', mode: 'lots', value: '' }]).map(t => ({ price: String(t.price ?? ''), mode: t.mode || 'lots', value: String(t.value ?? '') }));
+  S.sells = (p.sells && p.sells.length ? p.sells : [{ price: '', mode: 'pct', value: '' }]).map(t => ({ price: String(t.price ?? ''), mode: t.mode || 'pct', value: String(t.value ?? '') }));
+  S.sellBase = p.sellBase === 'after' ? 'after' : 'current'; $('sellBase').value = S.sellBase;
+  if (p.smart) { S.smart = Object.assign({}, DEFAULT.smart, p.smart); for (const [id, k] of Object.entries({ smSide: 'side', smTarget: 'target', smTargetMode: 'targetMode', smAnchor: 'anchor', smPrice: 'price', smN: 'n', smTicks: 'ticks', smSplit: 'split' })) $(id).value = S.smart[k]; }
+  renderHoldings(); renderBuys(); renderSells(); recalc();
+}
+
+$('xlsxFile').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) importExcel(f); });
 
 /* ---------------- Init ---------------- */
 $('bfee').value = S.bfee; $('sfee').value = S.sfee; $('feeInAvg').checked = S.feeInAvg; $('precise').checked = S.precise;
