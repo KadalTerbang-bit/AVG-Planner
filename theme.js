@@ -18,6 +18,7 @@
     amber: { name: 'Terminal amber', c: { bg: '#0a0700', card: '#120d02', card2: '#1a1304', line: '#3a2a07', text: '#ffb000', muted: '#b07a00', accent: '#ff9900', good: '#ffd24d', bad: '#ff5a36', warn: '#ffcc00', input: '#080500', sunken: '#0f0a01' }, font: 'mono' },
     sakura: { name: 'Sakura', c: { bg: '#fff5f8', card: '#ffffff', card2: '#ffe8ef', line: '#f5cbd8', text: '#4a2333', muted: '#9a6b7d', accent: '#e8558a', good: '#16a34a', bad: '#dc2626', warn: '#c2410c', input: '#fffafc', sunken: '#fff0f4' }, font: 'rounded' },
     contrast: { name: 'High contrast', c: { bg: '#000000', card: '#000000', card2: '#1a1a1a', line: '#ffffff', text: '#ffffff', muted: '#e0e0e0', accent: '#ffff00', good: '#00ff66', bad: '#ff4d4d', warn: '#ffcc00', input: '#000000', sunken: '#0d0d0d' } },
+    chaos: { name: 'Chaos 🌀', c: { bg: '#0d0221', card: '#1b0a3a', card2: '#2b1060', line: '#ff2bd6', text: '#fffbe6', muted: '#ffd6f5', accent: '#00f0ff', good: '#39ff14', bad: '#ff3864', warn: '#ffe600', input: '#120530', sunken: '#170838' }, font: 'comic', cards: 'glass', chaos: true },
     party: { name: 'Party 🎉', c: { bg: '#12002b', card: '#1d0640', card2: '#2a0b5c', line: '#5b21b6', text: '#fdf4ff', muted: '#d8b4fe', accent: '#ff3ec8', good: '#39ff88', bad: '#ff4d6d', warn: '#ffe14d', input: '#14002e', sunken: '#1a0538' }, font: 'comic', cards: 'glass', party: true }
   };
   const FONTS = {
@@ -28,7 +29,7 @@
     condensed: '"Roboto Condensed","Arial Narrow","Helvetica Neue",sans-serif-condensed,sans-serif',
     comic: '"Comic Neue","Comic Sans MS","Chalkboard SE","Segoe Print",cursive,sans-serif'
   };
-  const DEFAULT = { preset: 'midnight', colors: {}, font: 'system', fs: 15, radius: 14, density: 'normal', cards: 'bordered', bg: 'solid', boldNum: false, hideHints: false, noMotion: false };
+  const DEFAULT = { preset: 'midnight', colors: {}, font: 'system', fs: 15, radius: 14, density: 'normal', cards: 'bordered', bg: 'solid', boldNum: false, hideHints: false, noMotion: false, chaosLevel: 2 };
   let T;
   try { T = Object.assign({}, DEFAULT, JSON.parse(localStorage.getItem('avgTheme') || '{}')); } catch (e) { T = Object.assign({}, DEFAULT); }
   const saveT = () => { try { localStorage.setItem('avgTheme', JSON.stringify(T)); } catch (e) {} };
@@ -42,6 +43,44 @@
     return 0.2126 * L[0] + 0.7152 * L[1] + 0.0722 * L[2] > 0.35 ? '#0b0f14' : '#ffffff';
   }
   const colors = () => Object.assign({}, PRESETS[T.preset] ? PRESETS[T.preset].c : PRESETS.midnight.c, T.colors);
+
+  /* ---------- Chaos mode ----------
+   * Colours of small elements (borders, badges, accent) change at most 2× per second — under the
+   * 3-flashes-per-second limit of WCAG 2.3.1 — and the background never flashes. Everything else is
+   * movement: wobbling cards, shaking numbers, rainbow headings, shuffling fonts and confetti. */
+  const NEON = ['#ff2bd6', '#00f0ff', '#39ff14', '#ffe600', '#ff7a00', '#b026ff', '#00ffa3', '#ff3864'];
+  const FONT_POOL = ['comic', 'mono', 'serif', 'rounded', 'condensed', 'system'];
+  const CHAOS_MS = 500;                      // fixed: 2 changes per second, never faster
+  let chaosTimer = 0, confettiTimer = 0;
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  function chaosTick() {
+    const lvl = T.chaosLevel || 2;
+    root.style.setProperty('--accent', pick(NEON));
+    root.style.setProperty('--warn', pick(NEON));
+    root.style.setProperty('--line', pick(NEON));
+    document.querySelectorAll('.card').forEach(c => {
+      c.style.borderColor = pick(NEON);
+      c.style.setProperty('--wob', ((Math.random() * 2 - 1) * lvl * 0.6).toFixed(2) + 'deg');
+      if (lvl >= 3) c.style.fontFamily = FONTS[pick(FONT_POOL)];
+    });
+    if (lvl >= 2) document.querySelectorAll('h2').forEach(h => { h.style.letterSpacing = (Math.random() * 3).toFixed(1) + 'px'; });
+  }
+  function confetti() {
+    const lvl = T.chaosLevel || 2, n = [0, 3, 6, 10][lvl];
+    for (let i = 0; i < n; i++) {
+      const el = document.createElement('div');
+      el.className = 'confetti'; el.textContent = pick(['🎉', '✨', '💸', '📈', '📉', '🚀', '🌀', '💎', '🔥']);
+      el.style.left = (Math.random() * 100) + 'vw'; el.style.animationDuration = (4 + Math.random() * 4) + 's';
+      el.style.fontSize = (14 + Math.random() * 18) + 'px';
+      document.body.appendChild(el); setTimeout(() => el.remove(), 9000);
+    }
+  }
+  function stopChaos() {
+    clearInterval(chaosTimer); clearInterval(confettiTimer); chaosTimer = confettiTimer = 0;
+    document.querySelectorAll('.card').forEach(c => { c.style.borderColor = ''; c.style.removeProperty('--wob'); c.style.fontFamily = ''; });
+    document.querySelectorAll('h2').forEach(h => { h.style.letterSpacing = ''; });
+    document.querySelectorAll('.confetti').forEach(e => e.remove());
+  }
 
   let partyRaf = 0;
   function apply() {
@@ -67,6 +106,12 @@
     root.classList.toggle('nomotion', !!T.noMotion);
     const party = !!(PRESETS[T.preset] && PRESETS[T.preset].party) && !T.noMotion;
     root.classList.toggle('party', party);
+    const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const chaos = !!(PRESETS[T.preset] && PRESETS[T.preset].chaos) && !T.noMotion && !reduce;
+    root.classList.toggle('chaos', chaos);
+    root.classList.toggle('chaos3', chaos && T.chaosLevel >= 3);
+    stopChaos();
+    if (chaos) { chaosTick(); chaosTimer = setInterval(chaosTick, CHAOS_MS); confettiTimer = setInterval(confetti, 2500); }
     const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.setAttribute('content', c.bg);
     cancelAnimationFrame(partyRaf);
     if (party && !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) {
@@ -92,6 +137,8 @@
       `<button class="swatch ${T.preset === k ? 'sel' : ''}" data-preset="${k}"><i><b style="background:${p.c.bg}"></b><b style="background:${p.c.card}"></b><b style="background:${p.c.accent}"></b></i>${tr(p.name)}</button>`).join('');
     $('themeList').querySelectorAll('[data-preset]').forEach(b => b.onclick = () => {
       const p = PRESETS[b.dataset.preset];
+      if (p.chaos && !T.chaosOk && !confirm(tr('Chaos changes colours up to 2 times per second and moves things around. If flashing or motion affects you, choose another theme. Turn it on?'))) return;
+      if (p.chaos) T.chaosOk = true;
       T.preset = b.dataset.preset; T.colors = {};
       if (p.font) T.font = p.font; else if (['comic', 'mono', 'rounded'].includes(T.font)) T.font = 'system';
       T.cards = p.cards || (T.cards === 'glass' ? 'bordered' : T.cards);
@@ -104,6 +151,7 @@
     $('thFont').value = T.font; $('thFs').value = T.fs; $('thFsV').textContent = T.fs + 'px';
     $('thRad').value = T.radius; $('thRadV').textContent = T.radius + 'px';
     $('thDensity').value = T.density; $('thCards').value = T.cards; $('thBg').value = T.bg;
+    $('thChaos').value = T.chaosLevel || 2; $('chaosRow').style.display = PRESETS[T.preset] && PRESETS[T.preset].chaos ? '' : 'none';
     $('thBoldNum').checked = T.boldNum; $('thHints').checked = T.hideHints; $('thNoMotion').checked = T.noMotion;
   }
   const bind = (id, key, conv) => $(id).addEventListener(id === 'thFs' || id === 'thRad' ? 'input' : 'change', () => {
@@ -113,6 +161,7 @@
   if ($('themeModal')) {
     bind('thFont', 'font'); bind('thFs', 'fs', el => +el.value); bind('thRad', 'radius', el => +el.value);
     bind('thDensity', 'density'); bind('thCards', 'cards'); bind('thBg', 'bg');
+    bind('thChaos', 'chaosLevel', el => +el.value);
     bind('thBoldNum', 'boldNum', el => el.checked); bind('thHints', 'hideHints', el => el.checked); bind('thNoMotion', 'noMotion', el => el.checked);
     $('themeBtn').onclick = () => { renderPanel(); $('themeModal').style.display = 'block'; };
     $('themeClose').onclick = () => { $('themeModal').style.display = 'none'; };
@@ -140,10 +189,12 @@
         if (['compact', 'normal', 'roomy'].includes(raw.density)) clean.density = raw.density;
         if (['bordered', 'flat', 'shadow', 'glass'].includes(raw.cards)) clean.cards = raw.cards;
         if (['solid', 'gradient', 'dots', 'grid'].includes(raw.bg)) clean.bg = raw.bg;
+        if ([1, 2, 3].includes(raw.chaosLevel)) clean.chaosLevel = raw.chaosLevel;
         clean.boldNum = !!raw.boldNum; clean.hideHints = !!raw.hideHints; clean.noMotion = !!raw.noMotion;
         T = clean; saveT(); apply(); renderPanel(); $('thMsg').textContent = tr('Theme applied.');
       } catch (e) { if (code) $('thMsg').textContent = tr('That is not a valid theme code.'); }
     };
   }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopChaos(); else apply(); });
   window.AppTheme = { apply, renderPanel };
 })();

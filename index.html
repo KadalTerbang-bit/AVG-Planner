@@ -119,6 +119,19 @@
   @keyframes drift{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
   @media (prefers-reduced-motion: reduce){html.party:not(.forcemotion) body{animation:none}}
   html.nomotion *{animation:none!important;transition:none!important}
+  /* chaos: movement only; colour changes are driven by theme.js at max 2/s */
+  html.chaos .card{transition:border-color .2s,transform .5s;transform:rotate(var(--wob,0deg));animation:wob 3.2s ease-in-out infinite}
+  @keyframes wob{0%,100%{translate:0 0}50%{translate:0 -3px}}
+  html.chaos h1,html.chaos h2{background:linear-gradient(90deg,#ff2bd6,#ffe600,#39ff14,#00f0ff,#b026ff,#ff2bd6);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:rainbow 6s linear infinite}
+  @keyframes rainbow{to{background-position:300% 0}}
+  html.chaos .big{display:inline-block;animation:shake 1.6s ease-in-out infinite}
+  @keyframes shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-2deg) scale(1.03)}75%{transform:rotate(2deg) scale(.98)}}
+  html.chaos .btn:active{transform:scale(.92) rotate(-3deg)}
+  html.chaos3 .stat{animation:wob 2.2s ease-in-out infinite}
+  html.chaos body{background:linear-gradient(130deg,#0d0221,#24004a,#001a33,#2b0019);background-size:400% 400%;animation:drift 30s ease-in-out infinite}
+  html.chaos #themeModal .card{transform:none;animation:none}
+  .confetti{position:fixed;top:-40px;z-index:40;pointer-events:none;animation:fall linear forwards}
+  @keyframes fall{to{transform:translateY(110vh) rotate(540deg)}}
   #themeModal{display:none;position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);overflow:auto;padding:16px}
   #themeModal .card{max-width:640px;margin:0 auto}
   .swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
@@ -311,6 +324,9 @@
     <div class="row" style="justify-content:space-between"><h2 style="margin:0">🎨 Appearance</h2><button class="btn small" id="themeClose">✕</button></div>
     <div class="tsec"><h3>Themes</h3><div class="swatches" id="themeList" data-dyn></div>
       <div class="hint keep" id="partyNote" style="margin-top:6px">Party slowly cycles neon colours. It never flashes, so it stays safe for people with photosensitive epilepsy.</div></div>
+    <div class="tsec" id="chaosRow" style="display:none"><h3>Chaos level</h3>
+      <input id="thChaos" type="range" min="1" max="3" step="1">
+      <div class="hint keep">1 = colours + wobble · 2 = + confetti and jumpy headings · 3 = + shuffling fonts and bouncing numbers. Colours never change faster than 2 times per second.</div></div>
     <div class="tsec"><h3>Colours</h3><div class="crow" id="colorList" data-dyn></div></div>
     <div class="tsec"><h3>Text</h3>
       <div class="fields">
