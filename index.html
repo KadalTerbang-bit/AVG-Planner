@@ -847,6 +847,44 @@ function planBuys(A, S0, cash, bf, feeInAvg) {
 }
 
 // Sell plan: each tranche sized by lots, % of the starting position, or cash to raise (net of fee).
+// Split a whole number of lots over accounts in proportion to their holdings (exact total)
+function splitByHoldings(total, held) {
+  const sum = held.reduce((a, b) => a + b, 0);
+  if (!(sum > 0) || !(total > 0)) return held.map(() => 0);
+  const exact = held.map(h => total * h / sum), out = exact.map(Math.floor);
+  let left = total - out.reduce((a, b) => a + b, 0);
+  exact.map((x, i) => i).sort((a, b) => (exact[b] - out[b]) - (exact[a] - out[a])).forEach(i => { if (left > 0 && out[i] < held[i]) { out[i]++; left--; } });
+  return out;
+}
+
+// The combined line covers several accounts: apply the same sell plan to each account.
+// % tranches use each account's own lots (40% → 40% of every account); lot / Rp tranches are
+// shared out in proportion to holdings. P/L uses each account's own average price.
+function sellByAccount(SP, combined, sf) {
+  const accs = S.holdings.filter(h => !h.combined && h.ticker === combined.ticker && (h.sectionNo || 0) > 0 && h.volume > 0);
+  if (accs.length < 2) return null;
+  const held = accs.map(a => Math.floor(a.volume / 100));
+  const left = held.slice(), rows = accs.map(a => ({ name: a.section || a.ticker, owner: a.owner || '', avg: isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: Math.floor(a.volume / 100), lots: 0, net: 0, cost: 0 }));
+  let cumPct = 0;
+  const pctSold = held.map(() => 0);
+  for (const tr of SP.act) {
+    let per;
+    if (tr.mode === 'pct') {
+      // round on the running total, so 4 × 10% sells exactly the same as 1 × 40%
+      cumPct += tr.input;
+      per = held.map((h, i) => { const want = Math.floor(h * cumPct / 100 + 1e-9) - pctSold[i]; pctSold[i] += Math.max(0, want); return Math.max(0, want); });
+    } else per = splitByHoldings(tr.lots, held);
+    per.forEach((l, i) => {
+      l = Math.min(l, left[i]); left[i] -= l;
+      const shs = l * 100, net = tr.p * shs * (1 - sf);
+      rows[i].lots += l; rows[i].net += net; rows[i].cost += rows[i].avg * shs;
+    });
+  }
+  rows.forEach(x => { x.pl = x.net - x.cost; x.rem = x.held - x.lots; x.pct = x.held ? x.lots / x.held : 0; });
+  const tot = rows.reduce((o, x) => ({ held: o.held + x.held, lots: o.lots + x.lots, net: o.net + x.net, pl: o.pl + x.pl, rem: o.rem + x.rem }), { held: 0, lots: 0, net: 0, pl: 0, rem: 0 });
+  return { rows, tot };
+}
+
 function planSells(baseSh, avg, cash, sf) {
   const baseLots = Math.floor(baseSh / 100);
   let soldLots = 0, net = 0, pl = 0;
@@ -975,9 +1013,23 @@ function recalc() {
       </tbody></table></div>
       <div class="hint" style="margin-top:10px">${t("P/L = net proceeds − shares sold × avg price. Selling doesn't change the average of the shares you keep.")}</div>`;
   }
+  // per-account breakdown when the combined (Σ) line is selected
+  let ACC = null;
+  const selH = S.holdings[S.sel];
+  if (selH && selH.combined && SP.act.length) {
+    if (after) so += `<div class="callout" style="display:block">${t('Per-account split is only shown for "Sell from: Current position", because planned buys are not assigned to an account.')}</div>`;
+    else if ((ACC = sellByAccount(SP, selH, sf))) {
+      so += `<div class="hint" style="margin-top:14px"><b>${t('Per account')}</b> · ${t('each account follows the same plan; P/L uses each account\'s own average')}</div>
+      <div class="tscroll"><table><thead><tr><th>${t('Account')}</th><th>${t('Held')}</th><th>${t('Sell')}</th><th>%</th><th>${t('Net proceeds')}</th><th>${t('P/L')}</th><th>${t('Left')}</th></tr></thead><tbody>
+        ${ACC.rows.map(x => `<tr><td>${esc(x.name)}</td><td>${nf(x.held)}</td><td><b>${nf(x.lots)}</b></td><td>${nf(x.pct * 100, 1)}</td><td>${nf(x.net)}</td><td class="${x.pl >= 0 ? 'good' : 'bad'}">${nf(x.pl)}</td><td>${nf(x.rem)}</td></tr>`).join('')}
+        <tr class="tot"><td>Σ</td><td>${nf(ACC.tot.held)}</td><td>${nf(ACC.tot.lots)}</td><td>${nf(ACC.tot.lots / Math.max(1, ACC.tot.held) * 100, 1)}</td><td>${nf(ACC.tot.net)}</td><td class="${ACC.tot.pl >= 0 ? 'good' : 'bad'}">${nf(ACC.tot.pl)}</td><td>${nf(ACC.tot.rem)}</td></tr>
+      </tbody></table></div>` +
+      (ACC.tot.lots !== SP.soldLots ? `<div class="hint" style="margin-top:6px">${t('Rounding each account to whole lots gives {a} lot in total, vs {b} lot for the combined line. Use the per-account numbers for your orders.', { a: nf(ACC.tot.lots), b: nf(SP.soldLots) })}</div>` : '');
+    }
+  }
   $('sellResult').innerHTML = so;
 
-  LAST = { tk, A, S0, close, cash, bf, sf, feeInAvg: S.feeInAvg, B, SP, after, baseSh, baseAvg, baseCash };
+  LAST = { tk, A, S0, close, cash, bf, sf, feeInAvg: S.feeInAvg, B, SP, after, baseSh, baseAvg, baseCash, ACC };
   if (typeof smartCalc === 'function' && S.smart) smartCalc();
   reverse(A, S0, bf);
   save();
@@ -1147,11 +1199,18 @@ async function buildWorkbook() {
   SP.act.forEach((x, i) => { s.getCell(startS + 1 + i, 4).numFmt = x.mode === 'pct' ? XL.pct : XL.int; });
   scols.forEach((c, i) => s.getColumn(i + 1).width = c.w);
   if (SP.act.length) {
-    xlInfo(s, r, 'Result', [
+    r = xlInfo(s, r, 'Result', [
       ['Lots sold', SP.soldLots, XL.int], ['Net proceeds (after fee)', SP.net, XL.int], ['Realized P/L', SP.pl, XL.plInt],
       ['Remaining position (lots)', SP.remLots, XL.int],
       ['Remaining value at close', isFinite(L.close) ? SP.remLots * 100 * L.close : NaN, XL.int],
       ['Cash after sells', SP.cashKnown ? SP.cashAfter : NaN, XL.int]]);
+    if (L.ACC) {
+      const hc = s.getCell(r, 1); hc.value = t('Per account'); hc.font = { bold: true, size: 11, color: { argb: XL.darkGreen } };
+      const acols = [{ h: 'Account', w: 5 }, { h: 'Owner', w: 11 }, { h: 'Average price', w: 13, f: XL.dec2 }, { h: 'Held', w: 14, f: XL.int },
+        { h: 'Lots', w: 16, f: XL.int }, { h: '% sold', w: 9, f: XL.pct }, { h: 'Net proceeds', w: 12, f: XL.int }, { h: 'Realized P/L', w: 16, f: XL.plInt, pl: true }, { h: 'Lots remaining', w: 12, f: XL.int }];
+      xlTable(s, r + 1, acols, L.ACC.rows.map(x => [x.name, x.owner, x.avg, x.held, x.lots, x.pct, x.net, x.pl, x.rem]),
+        ['Total', null, null, L.ACC.tot.held, L.ACC.tot.lots, L.ACC.tot.held ? L.ACC.tot.lots / L.ACC.tot.held : 0, L.ACC.tot.net, L.ACC.tot.pl, L.ACC.tot.rem]);
+    }
   } else s.getCell(r, 1).value = t('No sell tranches planned.');
   s.views = [{ state: 'frozen', ySplit: 2, showGridLines: false }];
 
