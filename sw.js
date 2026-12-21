@@ -2,7 +2,7 @@
 // App files (index.html, parser.js, ...) are fetched fresh when online so updates arrive automatically;
 // the large OCR files are served from the device cache.
 // Bump VERSION whenever you change files in vendor/ or icons/.
-const VERSION = 'avgplanner-v6';
+const VERSION = 'avgplanner-v7';
 const ASSETS = [
   './', './index.html', './i18n.js', './parser.js', './assist.js', './theme.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png',
@@ -39,7 +39,7 @@ self.addEventListener('fetch', e => {
   }
   // network-first for the app itself (falls back to the cached copy when offline)
   e.respondWith(
-    fetch(req).then(res => {
+    fetch(req, { cache: 'no-cache' }).then(res => {   // always check GitHub for a newer copy
       if (res.ok && url.origin === location.origin) {
         const copy = res.clone();
         caches.open(VERSION).then(c => c.put(req, copy));
