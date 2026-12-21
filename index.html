@@ -134,6 +134,14 @@
   @keyframes fall{to{transform:translateY(110vh) rotate(540deg)}}
   #themeModal{display:none;position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);overflow:auto;padding:16px}
   #themeModal .card{max-width:640px;margin:0 auto}
+  #obModal{display:none;position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);overflow:auto;padding:16px}
+  #obModal .card{max-width:560px;margin:0 auto}
+  .obt{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  .obt th,.obt td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
+  .obt th:first-child,.obt td:first-child{text-align:center;width:36px}
+  .obt input[type=checkbox]{width:auto}
+  .obt input[type=number]{width:100px;text-align:right;padding:4px 6px}
+  .obt tr.off td{opacity:.45}
   .swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
   .swatch{display:flex;align-items:center;gap:8px;padding:8px;border-radius:calc(var(--radius) * .72);border:1px solid var(--line);cursor:pointer;background:var(--sunken);font-size:13px;color:var(--text)}
   .swatch.sel{border-color:var(--accent);outline:2px solid var(--accent)}
@@ -253,6 +261,7 @@
       <div class="row">
         <button class="btn small" id="addBuy">+ Add tranche</button>
         <button class="btn small ghost" id="atClose">Use close price</button>
+        <button class="btn small ghost" id="obBuy">📷 From order book</button>
       </div>
       <div id="buyWarn" data-dyn class="callout"></div>
     </section>
@@ -287,6 +296,7 @@
       <div class="row">
         <button class="btn small" id="addSell">+ Add tranche</button>
         <button class="btn small ghost" id="sellAtClose">Use close price</button>
+        <button class="btn small ghost" id="obSell">📷 From order book</button>
       </div>
       <div id="sellWarn" data-dyn class="callout"></div>
     </section>
@@ -322,6 +332,29 @@
 </div>
 
 <!-- Appearance -->
+<input id="obFile" type="file" accept="image/*" hidden>
+<div id="obModal">
+  <section class="card">
+    <div class="row" style="justify-content:space-between"><h2 style="margin:0">📷 Order book</h2><button class="btn small" id="obClose">✕</button></div>
+    <div id="obStatus" data-dyn class="hint" style="margin:6px 0"></div>
+    <div class="progress" id="obProg"><div></div></div>
+    <div id="obBody" style="display:none">
+      <div class="fields" style="margin:8px 0">
+        <div><label>Add to</label><select id="obPlan"><option value="buy">Buy plan</option><option value="sell">Sell plan</option></select></div>
+        <div id="obSideBox"><label>Book side</label><select id="obSide"><option value="bid">Bid</option><option value="ask">Ask</option></select></div>
+        <div class="full"><label>Size each tranche by</label><select id="obSize">
+          <option value="left">Price only, split the leftover evenly</option>
+          <option value="queue">Same lots as the queue</option>
+          <option value="blank">Price only, I will fill in the sizes</option></select></div>
+      </div>
+      <div class="row" style="gap:6px;margin-bottom:6px"><button class="btn small ghost" id="obAll">Select all</button><button class="btn small ghost" id="obNone">Select none</button></div>
+      <div style="overflow:auto"><table class="obt" id="obTable" data-dyn></table></div>
+      <label class="row" style="gap:8px;margin:10px 0;align-items:center"><input type="checkbox" id="obReplace" checked style="width:auto"> <span>Replace the current tranches</span></label>
+      <div class="hint" id="obHint" data-dyn style="margin-bottom:8px"></div>
+      <div class="row"><button class="btn" id="obApply" data-dyn>Add</button><button class="btn ghost" id="obAgain">Scan another picture</button></div>
+    </div>
+  </section>
+</div>
 <div id="themeModal">
   <section class="card">
     <div class="row" style="justify-content:space-between"><h2 style="margin:0">🎨 Appearance</h2><button class="btn small" id="themeClose">✕</button></div>
@@ -366,6 +399,7 @@
 
 <script src="i18n.js"></script>
 <script src="parser.js"></script>
+<script src="orderbook.js"></script>
 <script src="theme.js"></script>
 <script src="vendor/tesseract.min.js"></script>
 <script>
@@ -1462,6 +1496,99 @@ function xlTable(ws, startRow, cols, rows, total) {
   }
   return r + 1;
 }
+
+/* ---------- order book → planner tranches ---------- */
+const OB = { plan: 'buy', res: null, rows: [] };
+function obShow(on) { $('obModal').style.display = on ? 'block' : 'none'; }
+function obProgress(p, msg) { $('obProg').style.display = p == null ? 'none' : 'block'; if (p != null) $('obProg').firstElementChild.style.width = Math.round(p * 100) + '%'; if (msg != null) $('obStatus').textContent = msg; }
+['buy', 'sell'].forEach(side => $(side === 'buy' ? 'obBuy' : 'obSell').onclick = () => { OB.plan = side; $('obFile').value = ''; $('obFile').click(); });
+$('obAgain').onclick = () => { $('obFile').value = ''; $('obFile').click(); };
+$('obClose').onclick = () => obShow(false);
+$('obModal').addEventListener('click', e => { if (e.target.id === 'obModal') obShow(false); });
+$('obFile').onchange = () => scanOrderBook($('obFile').files[0]);
+const OB_PASSES = [['6', 3], ['6', 4], ['11', 3]];
+async function scanOrderBook(file) {
+  if (!file) return;
+  obShow(true); $('obBody').style.display = 'none'; obProgress(0.05, t('Preparing image…'));
+  try {
+    const { img } = await loadImage(file);
+    const w = await getWorker();
+    const results = [];
+    for (let i = 0; i < OB_PASSES.length; i++) {
+      const [psm, sc] = OB_PASSES[i];
+      currentPass = { i, n: OB_PASSES.length, msg: t('Reading the order book… ({i}/{n})', { i: i + 1, n: OB_PASSES.length }) };
+      obProgress(0.1 + 0.9 * i / OB_PASSES.length, currentPass.msg);
+      await w.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1' });
+      const c = OrderBook.preprocess(img, Math.min(4000, img.width * sc));
+      const { data } = await w.recognize(c, {}, { text: true, blocks: true });
+      results.push(OrderBook.parse(OrderBook.wordsOf(data)));
+    }
+    await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+    currentPass = null; $('prog').style.display = 'none'; $('status').textContent = '';
+    const res = OrderBook.merge(results);
+    obProgress(null);
+    if (!res.levels.length) { $('obStatus').textContent = t('No order book found in this picture. Use a screenshot that shows the price, lot and freq columns.'); return; }
+    OB.res = res;
+    const has = s => res.levels.some(l => l.side === s);
+    $('obPlan').value = OB.plan;
+    $('obSideBox').style.display = res.side === 'both' ? '' : 'none';
+    $('obSide').value = res.side === 'both' ? (OB.plan === 'buy' ? 'bid' : 'ask') : res.side;
+    $('obSize').value = 'left';
+    const nb = res.levels.filter(l => l.side === 'bid').length, na = res.levels.filter(l => l.side === 'ask').length;
+    $('obStatus').textContent = (res.side === 'both' ? t('Found {b} bid and {a} ask levels.', { b: nb, a: na }) : t(res.side === 'bid' ? 'Found {n} bid levels.' : 'Found {n} ask levels.', { n: nb || na })) + ' ' + t('Check the numbers, untick what you do not want, then add.');
+    obBuildRows(); $('obBody').style.display = 'block';
+  } catch (e) {
+    console.error(e); currentPass = null; obProgress(null);
+    $('obStatus').textContent = t('Could not read the picture: {e}', { e: e.message || e });
+  }
+}
+function obBuildRows() {
+  const side = $('obSide').value;
+  OB.rows = OB.res.levels.filter(l => l.side === side).map(l => ({ ...l, on: true }));
+  obRender();
+}
+function obRender() {
+  const side = $('obSide').value;
+  $('obTable').innerHTML = `<tr><th></th><th>${esc(t(side === 'ask' ? 'Ask' : 'Bid'))}</th><th>${esc(t('Lot'))}</th><th>${esc(t('Freq'))}</th></tr>` +
+    OB.rows.map((r, i) => `<tr class="${r.on ? '' : 'off'}"><td><input type="checkbox" data-ob="${i}" ${r.on ? 'checked' : ''}></td>` +
+      `<td><input type="number" inputmode="numeric" data-obp="${i}" value="${esc(r.price)}"></td><td><input type="number" inputmode="numeric" data-obl="${i}" value="${esc(r.lots)}"></td><td>${r.freq == null ? '–' : nf(r.freq)}</td></tr>`).join('');
+  $('obTable').querySelectorAll('[data-ob]').forEach(el => el.onchange = () => { OB.rows[+el.dataset.ob].on = el.checked; obRender(); });
+  $('obTable').querySelectorAll('[data-obp]').forEach(el => el.oninput = () => { OB.rows[+el.dataset.obp].price = parseFloat(el.value); obHint(); });
+  $('obTable').querySelectorAll('[data-obl]').forEach(el => el.oninput = () => { OB.rows[+el.dataset.obl].lots = parseFloat(el.value); obHint(); });
+  obHint();
+}
+function obHint() {
+  const on = OB.rows.filter(r => r.on && r.price > 0), plan = $('obPlan').value, size = $('obSize').value;
+  const bad = on.filter(r => !isValidTick(r.price)).map(r => nf(r.price));
+  let h = '';
+  if (size === 'queue') h = t('Total {n} lot across {k} tranches.', { n: nf(on.reduce((s, r) => s + (r.lots || 0), 0)), k: on.length });
+  else if (size === 'left') h = plan === 'buy' ? t('The leftover cash (or maximum lots) is split evenly across these prices.') : t('The leftover position (or maximum lots) is split evenly across these prices.');
+  else h = t('Tranches are added with the price only; fill in each size in the planner.');
+  if (bad.length) h += '<br><span class="warnc">⚠ ' + esc(t('Not a valid tick price: {x}', { x: bad.join(', ') })) + '</span>';
+  $('obHint').innerHTML = h;
+  $('obApply').textContent = t(plan === 'buy' ? 'Add {k} tranches to the buy plan' : 'Add {k} tranches to the sell plan', { k: on.length });
+  $('obApply').disabled = !on.length;
+}
+$('obSide').onchange = obBuildRows;
+$('obPlan').onchange = () => { if (OB.res && OB.res.side === 'both') { $('obSide').value = $('obPlan').value === 'buy' ? 'bid' : 'ask'; obBuildRows(); } else obHint(); };
+$('obSize').onchange = obHint;
+$('obAll').onclick = () => { OB.rows.forEach(r => r.on = true); obRender(); };
+$('obNone').onclick = () => { OB.rows.forEach(r => r.on = false); obRender(); };
+$('obApply').onclick = () => {
+  const plan = $('obPlan').value, size = $('obSize').value, list = plan === 'buy' ? S.buys : S.sells;
+  const on = OB.rows.filter(r => r.on && r.price > 0);
+  if (!on.length) return;
+  const fallback = plan === 'buy' ? 'lots' : 'pct';
+  const add = on.map(r => size === 'queue' ? { price: String(r.price), mode: 'lots', value: String(Math.floor(r.lots || 0)) }
+                         : size === 'left' ? { price: String(r.price), mode: 'left', value: '' }
+                         : { price: String(r.price), mode: (list[list.length - 1] || {}).mode && !isLeft(list[list.length - 1].mode) ? list[list.length - 1].mode : fallback, value: '' });
+  const keep = $('obReplace').checked ? [] : list.filter(tr => parseFloat(tr.price) > 0);
+  const next = keep.concat(add);
+  if (plan === 'buy') S.buys = next; else S.sells = next;
+  renderTranches(plan); recalc(); save && save();
+  obShow(false);
+  const sec = $(plan === 'buy' ? 'buys' : 'sells'); if (sec && sec.scrollIntoView) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
 
 async function buildWorkbook() {
   const L = LAST;
