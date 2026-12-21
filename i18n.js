@@ -300,6 +300,8 @@ const I18N = {
     'Add sell tranche: <b>{p}</b> · <b>{s}</b>': 'Tambah tahap jual: <b>{p}</b> · <b>{s}</b>',
     'Remove the last buy tranche': 'Hapus tahap beli terakhir',
     'Target profit': 'Target keuntungan',
+    'Lots to sell': 'Lot yang dijual',
+    'You hold only {l} lot, so the plan sells {l} lot.': 'Anda hanya memegang {l} lot, jadi rencana menjual {l} lot.',
     '{p}% of position': '{p}% dari posisi',
     'Net proceeds (Rp)': 'Hasil bersih (Rp)',
     'Profit (Rp)': 'Keuntungan (Rp)',

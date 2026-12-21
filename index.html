@@ -170,8 +170,8 @@
         <div><label>Plan for</label><select id="smSide"><option value="buy">Buy plan</option><option value="sell">Sell plan</option></select></div>
         <div class="full"><label id="smTargetLbl" data-dyn>Cash to use</label>
           <div style="display:flex;gap:6px"><input id="smTarget" type="number" inputmode="decimal" step="any" style="flex:1;min-width:0">
-          <select id="smTargetMode" style="width:110px"><option value="amt">Rp</option><option value="pct">% cash</option></select>
-          <select id="smSellGoal" style="width:150px"><option value="net">Net proceeds (Rp)</option><option value="profit">Profit (Rp)</option><option value="profitPct">Profit (% of cost)</option></select></div></div>
+          <select id="smTargetMode" style="width:110px"><option value="amt">Rp</option><option value="pct">% cash</option><option value="lots">Lots</option></select>
+          <select id="smSellGoal" style="width:150px"><option value="net">Net proceeds (Rp)</option><option value="profit">Profit (Rp)</option><option value="profitPct">Profit (% of cost)</option><option value="lots">Lots</option></select></div></div>
         <div><label>Anchor</label><select id="smAnchor"><option value="start">Starting price</option><option value="end">Ending price</option></select></div>
         <div><label id="smPriceLbl" data-dyn>Starting price</label>
           <div style="display:flex;gap:6px"><input id="smPrice" type="number" inputmode="decimal" step="any" style="flex:1;min-width:0"><button class="btn small" id="smClose" type="button">Close</button></div></div>
@@ -633,12 +633,32 @@ function smartAllocate(side, prices, target, split, unit, maxLots) {
   return { lots, u, total: total(), lotSum: lotSum() };
 }
 
+// Split a fixed number of lots over the tranches (largest-remainder rounding, so the total is exact).
+// equal = same Rp per tranche (fewer lots at higher prices) · lots = same lots · pyramid = more at better prices
+function spreadLots(side, prices, L, split) {
+  const n = prices.length;
+  if (!(L > 0) || !n) return prices.map(() => 0);
+  let w;
+  if (split === 'lots') w = prices.map(() => 1);
+  else if (split === 'pyramid') {
+    w = prices.map(() => 0);
+    prices.map((p, i) => i).sort((a, b) => side === 'buy' ? prices[b] - prices[a] : prices[a] - prices[b]).forEach((idx, rank) => { w[idx] = rank + 1; });
+  } else w = prices.map(p => 1 / p);
+  const ws = w.reduce((a, b) => a + b, 0);
+  const exact = w.map(x => L * x / ws), lots = exact.map(Math.floor);
+  let left = L - lots.reduce((a, b) => a + b, 0);
+  // hand leftover lots to the largest remainders; ties go to the better price
+  const order = exact.map((x, i) => i).sort((a, b) => (exact[b] - lots[b]) - (exact[a] - lots[a]) || (side === 'buy' ? prices[a] - prices[b] : prices[b] - prices[a]));
+  for (let j = 0; left > 0; j = (j + 1) % n, left--) lots[order[j]]++;
+  return lots;
+}
+
 function smartCalc() {
   const sm = S.smart;
   const side = sm.side, cash = num($('cash')), bf = (parseFloat($('bfee').value) || 0) / 100, sf = (parseFloat($('sfee').value) || 0) / 100;
   // labels
-  const goal = side === 'sell' ? (sm.sellGoal || 'net') : 'cash';
-  $('smTargetLbl').textContent = t(side === 'buy' ? 'Cash to use' : goal === 'net' ? 'Target net proceeds' : 'Target profit');
+  const goal = side === 'sell' ? (sm.sellGoal || 'net') : (sm.targetMode === 'lots' ? 'lots' : 'cash');
+  $('smTargetLbl').textContent = t(goal === 'lots' ? (side === 'buy' ? 'Lots to buy' : 'Lots to sell') : side === 'buy' ? 'Cash to use' : goal === 'net' ? 'Target net proceeds' : 'Target profit');
   $('smTargetMode').style.display = side === 'buy' ? '' : 'none';
   $('smSellGoal').style.display = side === 'sell' ? '' : 'none';
   $('smPriceLbl').textContent = t(sm.anchor === 'start' ? 'Starting price' : 'Ending price') + t(side === 'buy' ? (sm.anchor === 'start' ? ' (highest buy)' : ' (lowest buy)') : (sm.anchor === 'start' ? ' (lowest sell)' : ' (highest sell)'));
@@ -667,7 +687,13 @@ function smartCalc() {
   let maxLots = Infinity;
   if (side === 'sell' && LAST) maxLots = Math.floor((LAST.after ? LAST.B.totSh : LAST.S0) / 100);
   let A;
-  if (needsPos) {
+  if (goal === 'lots') {
+    // fixed number of lots, spread over the tranches with the chosen split
+    let L = Math.floor(target);
+    if (side === 'sell' && isFinite(maxLots) && L > maxLots) { warn.push(t("You hold only {l} lot, so the plan sells {l} lot.", { l: nf(maxLots) })); L = maxLots; }
+    A = { lots: spreadLots(side, prices, L, sm.split) };
+    if (A.lots.some(l => l === 0)) warn.push(t('Some tranches got 0 lot: the target is too small for this many tranches.'));
+  } else if (needsPos) {
     // profit per lot = net sale value − cost at average price; only prices above break-even add profit
     const unitP = p => p * 100 * (1 - sf) - avg * 100;
     const okIdx = prices.map((p, i) => i).filter(i => unitP(prices[i]) > 0);
@@ -683,7 +709,9 @@ function smartCalc() {
     A = smartAllocate(side, prices, target, sm.split, unit, maxLots);
   }
 
-  if (side === 'buy') {
+  if (goal === 'lots') {
+    // checked below, once cash used is known
+  } else if (side === 'buy') {
     if (isFinite(cash) && target > cash + 0.5) warn.push(t('Target {t} is more than the cash available ({c}).', { t: nf(target), c: nf(cash) }));
     if (A.lots.some(l => l === 0)) warn.push(t('Some tranches got 0 lot: the target is too small for this many tranches.'));
   } else if (!needsPos) {
@@ -697,19 +725,24 @@ function smartCalc() {
     const pl = side === 'sell' && avg > 0 ? amount - avg * shs : NaN;
     return { p, lots, amount, pl, ticks: ticksBetween(prices[0], p) };
   });
+  if (goal === 'lots' && side === 'buy' && isFinite(cash)) {
+    const need = rows.reduce((s, r) => s + r.amount, 0);
+    if (need > cash + 0.5) warn.push(t('Planned buys need {u}, which is {d} more than the cash available.', { u: nf(need), d: nf(need - cash) }));
+  }
   SMART = { side, rows };
   $('smApply').disabled = !rows.some(r => r.lots > 0);
 
   const tot = rows.reduce((s, r) => s + r.amount, 0), lotsTot = rows.reduce((s, r) => s + r.lots, 0);
   const avgPrice = lotsTot ? rows.reduce((s, r) => s + r.p * r.lots, 0) / lotsTot : NaN;
   const plTot = rows.reduce((s, r) => s + (isFinite(r.pl) ? r.pl : 0), 0);
-  const reached = needsPos ? plTot : tot;
+  const reached = goal === 'lots' ? lotsTot : needsPos ? plTot : tot;
   const vsTarget = side === 'buy' ? t('{x} left over', { x: nf(target - tot) }) : (reached >= target ? t('+{x} over', { x: nf(reached - target) }) : t('{x} short', { x: nf(reached - target) }));
   $('smOut').innerHTML = `
     <div class="stats">
+      ${goal === 'lots' && side === 'sell' ? `<div class="stat"><div class="k">${t('Realized P/L')}</div><div class="v ${plTot >= 0 ? 'good' : 'bad'}">${nf(plTot)}</div><div class="s">${t('return {p} on shares sold', { p: pct(plTot / Math.max(1, avg * lotsTot * 100)) })}</div></div>` : ''}
       ${needsPos ? `<div class="stat"><div class="k">${t('Realized profit')}</div><div class="v ${plTot >= 0 ? 'good' : 'bad'}">${nf(plTot)}</div><div class="s">${t('target')} ${nf(target)}${goal === 'profitPct' ? ' (' + nf(parseFloat(sm.target), 2) + '%)' : ''} · ${vsTarget}</div></div>` : ''}
-      <div class="stat"><div class="k">${t(side === 'buy' ? 'Cash used' : 'Net proceeds')}</div><div class="v">${nf(tot)}</div><div class="s">${needsPos ? t('return {p} on shares sold', { p: pct(plTot / Math.max(1, avg * lotsTot * 100)) }) : t('target') + ' ' + nf(target) + ' · ' + vsTarget}</div></div>
-      <div class="stat"><div class="k">${t('Total lots')}</div><div class="v">${nf(lotsTot)} lot</div><div class="s">${t(side === 'buy' ? 'avg buy price' : 'avg sell price')} ${nf(avgPrice, 2)}${side === 'sell' && isFinite(baseSh) ? ' · ' + t('{p}% of position', { p: nf(lotsTot / Math.max(1, baseSh / 100) * 100, 1) }) : ''}</div></div>
+      <div class="stat"><div class="k">${t(side === 'buy' ? 'Cash used' : 'Net proceeds')}</div><div class="v">${nf(tot)}</div><div class="s">${needsPos ? t('return {p} on shares sold', { p: pct(plTot / Math.max(1, avg * lotsTot * 100)) }) : goal === 'lots' ? (side === 'buy' && isFinite(cash) ? t('from {c}', { c: nf(cash) }) : '') : t('target') + ' ' + nf(target) + ' · ' + vsTarget}</div></div>
+      <div class="stat"><div class="k">${t('Total lots')}</div><div class="v">${nf(lotsTot)} lot</div><div class="s">${goal === 'lots' ? t('target') + ' ' + nf(Math.floor(target)) + ' lot · ' : ''}${t(side === 'buy' ? 'avg buy price' : 'avg sell price')} ${nf(avgPrice, 2)}${side === 'sell' && isFinite(baseSh) ? ' · ' + t('{p}% of position', { p: nf(lotsTot / Math.max(1, baseSh / 100) * 100, 1) }) : ''}</div></div>
     </div>
     <div class="tscroll"><table><thead><tr><th>#</th><th>${t('Price')}</th><th>${t('Ticks')}</th><th>${t('Lots')}</th><th>${t(side === 'buy' ? 'Cash used' : 'Net proceeds')}</th>${side === 'sell' ? '<th>P/L</th>' : ''}</tr></thead><tbody>
       ${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${nf(r.p)}</td><td>${r.ticks > 0 ? '+' : ''}${r.ticks}</td><td>${nf(r.lots)}</td><td>${nf(r.amount)}</td>${side === 'sell' ? `<td class="${r.pl >= 0 ? 'good' : 'bad'}">${nf(r.pl)}</td>` : ''}</tr>`).join('')}
@@ -1254,7 +1287,7 @@ function cleanPlan(p) {
     fees: { buy: n(f.buy), sell: n(f.sell), feeInAvg: typeof f.feeInAvg === 'boolean' ? f.feeInAvg : undefined },
     buys: tr(p.buys, ['lots', 'pct', 'amt']), sells: tr(p.sells, ['pct', 'lots', 'amt']),
     sellBase: p.sellBase === 'after' ? 'after' : 'current',
-    smart: p.smart ? { side: sm.side === 'sell' ? 'sell' : 'buy', target: numStr(sm.target), targetMode: sm.targetMode === 'pct' ? 'pct' : 'amt', sellGoal: ['net', 'profit', 'profitPct'].includes(sm.sellGoal) ? sm.sellGoal : 'net',
+    smart: p.smart ? { side: sm.side === 'sell' ? 'sell' : 'buy', target: numStr(sm.target), targetMode: ['pct', 'lots'].includes(sm.targetMode) ? sm.targetMode : 'amt', sellGoal: ['net', 'profit', 'profitPct', 'lots'].includes(sm.sellGoal) ? sm.sellGoal : 'net',
                        anchor: sm.anchor === 'end' ? 'end' : 'start', price: numStr(sm.price), n: numStr(sm.n) || '5', ticks: numStr(sm.ticks) || '2',
                        split: ['equal', 'lots', 'pyramid'].includes(sm.split) ? sm.split : 'equal' } : null
   };
