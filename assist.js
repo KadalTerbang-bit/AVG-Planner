@@ -99,6 +99,11 @@ const VoiceParser = (() => {
     const q = readQuantities(toks, lang);
     // buy / sell tranche
     const buy = has(/\b(beli|buy|bid|tambah beli)\b/), sell = has(/\b(jual|sell|offer)\b/);
+    // "jual 1200 sisanya" / "sell 1200 the rest" → a Leftover tranche
+    if ((buy || sell) && q.length >= 1 && has(/\b(sisa|sisanya|leftover|rest|remaining|remainder)\b/)) {
+      const price = q.find(x => x.at && !x.unit) || q.find(x => !x.unit) || q[0];
+      return { type: 'tranche', side: sell ? 'sell' : 'buy', price: price.v, mode: 'left', value: '' };
+    }
     if ((buy || sell) && q.length >= 1) {
       let price = q.find(x => x.at && !x.unit) || q.find(x => !x.unit);
       const size = q.find(x => x !== price && x.unit) || q.find(x => x !== price);
@@ -122,7 +127,32 @@ const VoiceParser = (() => {
     }
     return { type: 'unknown', text: s };
   }
-  return { parse, normalise, parseNum };
+  // A whole spoken sentence can hold several commands:
+  // "jual 1100 20 persen, lalu jual 1200 sisanya" → two sell tranches.
+  // A clause without "beli"/"jual" inherits it from the clause before ("jual 1100 20 persen dan 1200 sisanya").
+  // A price with no size is joined to the next clause ("jual 1.150 … 40 persen").
+  function parseAll(text, lang) {
+    const whole = parse(text, lang);
+    const clauses = String(text).split(/\s*(?:\b(?:dan|lalu|terus|kemudian|habis itu|setelah itu|and then|then|and|also|juga)\b|[;\n]|\.\s+(?=[A-Za-z]))\s*/i).map(x => x.trim()).filter(Boolean);
+    if (clauses.length <= 1) return { cmds: whole.type === 'unknown' ? [] : [whole], unknown: whole.type === 'unknown' ? [text] : [] };
+    const cmds = [], unknown = [];
+    let verb = '', carry = '';
+    for (let i = 0; i < clauses.length; i++) {
+      let c = (carry ? carry + ' ' : '') + clauses[i];
+      carry = '';
+      const v = /\b(beli|buy|jual|sell)\b/i.exec(c);
+      const ownCmd = /\b(kas|cash|modal|saldo|penutupan|close|closing|rata|average|avg|volume|kode|ticker|code|hapus|remove|delete|ekspor|export|undo|urungkan)\b/i.test(c);
+      if (v) verb = v[1]; else if (verb && !ownCmd && /\d|sisa|rest|leftover|\b(se|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|hundred)\b/i.test(c)) c = verb + ' ' + c;
+      const r = parse(c, lang);
+      if (r.type !== 'unknown') { cmds.push(r); continue; }
+      if (i < clauses.length - 1) { carry = c; continue; }   // maybe the size comes in the next clause
+      unknown.push(clauses[i]);
+    }
+    // if splitting found nothing better, fall back to reading it as one command
+    if (!cmds.length && whole.type !== 'unknown') return { cmds: [whole], unknown: [] };
+    return { cmds, unknown };
+  }
+  return { parse, parseAll, normalise, parseNum };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = { VoiceParser };
 
@@ -186,7 +216,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
   }
 
   /* ---------- describe + apply a parsed command ---------- */
-  const fmtMode = (side, c) => c.mode === 'lots' ? `${nf(c.value)} lot` : c.mode === 'pct' ? `${nf(c.value, c.value % 1 ? 2 : 0)}% ${t(side === 'buy' ? 'of cash' : 'of position')}` : `Rp ${nf(c.value)}`;
+  const fmtMode = (side, c) => c.mode === 'left' ? t('Leftover to maximum') : c.mode === 'lots' ? `${nf(c.value)} lot` : c.mode === 'pct' ? `${nf(c.value, c.value % 1 ? 2 : 0)}% ${t(side === 'buy' ? 'of cash' : 'of position')}` : `Rp ${nf(c.value)}`;
   function describe(c) {
     if (c.type === 'tranche') return t(c.side === 'buy' ? 'Add buy tranche: <b>{p}</b> · <b>{s}</b>' : 'Add sell tranche: <b>{p}</b> · <b>{s}</b>', { p: nf(c.price, c.price % 1 ? 2 : 0), s: fmtMode(c.side, c) }) + (typeof tickNote === 'function' && tickNote(c.price) ? `<br><span class="warnc">⚠ ${tickNote(c.price)}</span>` : '');
     if (c.type === 'set') {
@@ -198,10 +228,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
     if (c.type === 'undo') return t('Undo the last voice change');
     return '';
   }
-  function applyCmd(c) {
+  function applyCmd(c, noSnap) {
     if (c.type === 'undo') { undo(); return; }
     if (c.type === 'export') { exportExcel(false); return; }
-    undoStack.push(snapshot()); if (undoStack.length > 30) undoStack.shift();
+    if (!noSnap) { undoStack.push(snapshot()); if (undoStack.length > 30) undoStack.shift(); }
     if (c.type === 'tranche') {
       const list = c.side === 'buy' ? S.buys : S.sells;
       const row = { price: String(c.price), mode: c.mode, value: String(c.value) };
@@ -219,20 +249,31 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
     recalc(); updateUndo();
   }
 
-  function askConfirm(c, heard) {
-    if (c.type === 'unknown') {
+  function askConfirm(res, heard) {
+    const cmds = res.cmds || [];
+    if (!cmds.length) {
       pending = null;
       showPanel(`<div class="ap-msg"><div class="ap-heard">“${esc(heard)}”</div><span class="warnc">${t('Sorry, I didn\'t understand that.')}</span><div class="ap-ex">${t('Try: <b>“beli 930 50 lot”</b>, <b>“buy 900 30 percent”</b>, <b>“jual 1100 10 juta”</b>, <b>“kas 50 juta”</b>, <b>“undo”</b>.')}</div>
         <div class="row" style="margin-top:8px"><button class="btn small" id="apClose">${t('Close')}</button></div></div>`);
       $('apClose').onclick = hidePanel; return;
     }
-    pending = { cmd: c };
-    showPanel(`<div class="ap-msg"><div class="ap-heard">“${esc(heard)}”</div><div class="ap-desc">${describe(c)}</div>
+    pending = { cmds };
+    const list = cmds.length === 1 ? describe(cmds[0]) : '<ol style="margin:4px 0 0 18px;padding:0">' + cmds.map(c => `<li>${describe(c)}</li>`).join('') + '</ol>';
+    const skipped = res.unknown && res.unknown.length ? `<div class="hint warnc" style="margin-top:6px">${t('Not understood, skipped: {x}', { x: res.unknown.map(u => '“' + esc(u) + '”').join(', ') })}</div>` : '';
+    showPanel(`<div class="ap-msg"><div class="ap-heard">“${esc(heard)}”</div><div class="ap-desc">${list}</div>${skipped}
       <div class="row" style="margin-top:10px"><button class="btn primary small" id="apOk">✓ ${t('Confirm')}</button><button class="btn small" id="apNo">✕ ${t('Cancel')}</button></div>
       <div class="hint" style="margin-top:6px">${t('Or show 👍 to confirm, 👎 to cancel (gestures on).')}</div></div>`);
     $('apOk').onclick = confirmPending; $('apNo').onclick = cancelPending;
   }
-  function confirmPending() { if (!pending) return false; const c = pending.cmd; pending = null; hidePanel(); applyCmd(c); flash('✓ ' + describe(c), 'ok'); return true; }
+  function confirmPending() {
+    if (!pending) return false;
+    const cmds = pending.cmds; pending = null; hidePanel();
+    const changes = cmds.filter(c => c.type !== 'undo' && c.type !== 'export');
+    if (changes.length) { undoStack.push(snapshot()); if (undoStack.length > 30) undoStack.shift(); }
+    cmds.forEach(c => applyCmd(c, true));
+    flash('✓ ' + (cmds.length === 1 ? describe(cmds[0]) : t('{n} changes applied', { n: cmds.length })), 'ok');
+    return true;
+  }
   function cancelPending() { if (!pending) return false; pending = null; flash(t('Cancelled.')); return true; }
 
   /* ---------- speech recognition ---------- */
@@ -241,7 +282,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
   const voiceLang = () => (LANG === 'id' ? 'id-ID' : 'en-US');
 
   async function startVoice() {
-    if (listening) { rec && rec.stop(); return; }
+    if (listening) { if (finishListening) finishListening(true); else rec && rec.stop(); return; }
     if (!SR) { flash(t('Voice input is not supported in this browser. Use Chrome.'), 'bad'); return; }
     const lang = voiceLang();
     let local = false;
@@ -267,25 +308,64 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
     listen(local);
   }
 
+  // Keeps listening through natural pauses. It stops after a longer silence (shorter once the
+  // words already make a complete command), when you tap Done or 🎤 again, or after 30 seconds.
+  let finishListening = null;
   function listen(local) {
-    rec = new SR();
-    rec.lang = voiceLang(); rec.interimResults = true; rec.maxAlternatives = 1; rec.continuous = false;
-    if (local && 'processLocally' in rec) rec.processLocally = true;
-    let finalText = '';
-    rec.onstart = () => { listening = true; $('micBtn').classList.add('on'); showPanel(`<div class="ap-msg"><span class="ap-dot"></span> ${t('Listening…')} <span class="hint">${local ? t('(on-device)') : t('(online)')}</span><div class="ap-heard" id="apLive"></div></div>`); };
-    rec.onresult = e => {
-      let txt = '';
-      for (let i = 0; i < e.results.length; i++) { txt += e.results[i][0].transcript; if (e.results[i].isFinal) finalText = txt; }
-      const live = $('apLive'); if (live) live.textContent = txt;
+    let finals = [], interim = '', done = false, silenceTimer = 0, started = Date.now(), restarts = 0;
+    const text = () => (finals.join(' ') + ' ' + interim).replace(/\s+/g, ' ').trim();
+    const finish = (submit) => {
+      if (done) return; done = true; clearTimeout(silenceTimer); finishListening = null;
+      listening = false; $('micBtn').classList.remove('on');
+      try { rec && rec.stop(); } catch (e) {}
+      const txt = text();
+      if (submit && txt) handleText(txt); else hidePanel();
     };
-    rec.onerror = e => { listening = false; $('micBtn').classList.remove('on');
-      const m = { 'not-allowed': t('Microphone permission was denied.'), 'service-not-allowed': t('Speech recognition is not allowed here.'), 'network': t('No connection for online speech recognition.'), 'no-speech': t('No speech heard. Tap 🎤 and try again.') }[e.error] || e.error;
-      flash(esc(m), 'bad'); };
-    rec.onend = () => { listening = false; $('micBtn').classList.remove('on'); if (finalText) handleText(finalText); else if (panel.querySelector('.ap-dot')) hidePanel(); };
-    try { rec.start(); } catch (e) { flash(esc(e.message), 'bad'); }
+    finishListening = finish;
+    const armSilence = () => {
+      clearTimeout(silenceTimer);
+      const r = VoiceParser.parseAll(text(), LANG);
+      const complete = r.cmds.length && !r.unknown.length;
+      silenceTimer = setTimeout(() => finish(true), complete ? 2200 : 4000);
+    };
+    const start = () => {
+      rec = new SR();
+      rec.lang = voiceLang(); rec.interimResults = true; rec.maxAlternatives = 1; rec.continuous = true;
+      if (local && 'processLocally' in rec) rec.processLocally = true;
+      rec.onresult = e => {
+        interim = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const tr = e.results[i][0].transcript;
+          if (e.results[i].isFinal) finals.push(tr.trim()); else interim += tr;
+        }
+        const live = $('apLive'); if (live) live.textContent = text();
+        armSilence();
+      };
+      rec.onerror = e => {
+        if (e.error === 'no-speech' || e.error === 'aborted') return;   // keep waiting; onend decides
+        done = true; listening = false; $('micBtn').classList.remove('on'); clearTimeout(silenceTimer);
+        const m = { 'not-allowed': t('Microphone permission was denied.'), 'service-not-allowed': t('Speech recognition is not allowed here.'), 'network': t('No connection for online speech recognition.') }[e.error] || e.error;
+        flash(esc(m), 'bad');
+      };
+      // some phones end the session after a pause even in continuous mode: start again until we're done
+      rec.onend = () => {
+        if (done) return;
+        if (Date.now() - started > 30000 || restarts > 8) { finish(true); return; }
+        restarts++; try { start(); } catch (e) { finish(true); }
+      };
+      try { rec.start(); } catch (e) { flash(esc(e.message), 'bad'); done = true; }
+    };
+    listening = true; $('micBtn').classList.add('on');
+    showPanel(`<div class="ap-msg"><span class="ap-dot"></span> ${t('Listening…')} <span class="hint">${local ? t('(on-device)') : t('(online)')}</span>
+      <div class="ap-heard" id="apLive"></div>
+      <div class="hint">${t('Pause as you like. Tap Done when you have finished.')}</div>
+      <div class="row" style="margin-top:8px"><button class="btn primary small" id="apDone">✓ ${t('Done')}</button><button class="btn small" id="apStop">✕ ${t('Cancel')}</button></div></div>`);
+    $('apDone').onclick = () => finish(true); $('apStop').onclick = () => finish(false);
+    silenceTimer = setTimeout(() => finish(true), 8000);   // nothing said at all
+    start();
   }
 
-  function handleText(text) { askConfirm(VoiceParser.parse(text, LANG), text); }
+  function handleText(text) { askConfirm(VoiceParser.parseAll(text, LANG), text); }
   window.__assistTest = { handleText, confirmPending, cancelPending, undo, gesture: g => onGesture(g) };   // used by automated tests
   $('micBtn').onclick = startVoice;
 
