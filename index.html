@@ -194,6 +194,7 @@
         <button class="btn primary" id="smApply" data-dyn disabled>Apply to buy planner</button>
       </div>
       <div id="smWarn" data-dyn class="callout"></div>
+      <div id="smFix" data-dyn style="display:none;margin-top:8px"></div>
     </section>
 
     <!-- 4. Buy planner -->
@@ -674,7 +675,7 @@ function spreadLots(side, prices, L, split) {
 // Smart split (sell): start from equal lots per tranche and, only if that needs more lots than allowed,
 // tilt the lots step by step toward the better (higher) prices until the target fits within the limit.
 // Returns the most even ladder that still reaches the target.
-function smartSellSplit(prices, unit, target, limit) {
+function smartSellSplit(prices, unit, target, limit, unlimitedTilt) {
   const n = prices.length, u = prices.map(unit);
   const ok = u.map(x => x > 0);
   const rank = prices.map(p => p);                       // higher price = better for a sell
@@ -682,7 +683,7 @@ function smartSellSplit(prices, unit, target, limit) {
   const w = a => rank.map((p, i) => ok[i] ? Math.exp(a * (hi > lo ? (p - lo) / (hi - lo) : 0)) : 0);
   const lotsNeeded = a => { const ww = w(a), v = ww.reduce((s, x, i) => s + x * u[i], 0); return v > 0 ? target * ww.reduce((s, x) => s + x, 0) / v : Infinity; };
   // the tilt is kept sensible: the top tranche never gets more than 20x the lots of the bottom one
-  const A_MAX = Math.log(20);
+  const A_MAX = unlimitedTilt ? 40 : Math.log(20);
   let alpha = 0, fits = true;
   if (isFinite(limit) && lotsNeeded(0) > limit) {
     if (lotsNeeded(A_MAX) > limit) { alpha = A_MAX; fits = false; }
@@ -710,6 +711,7 @@ function smartSellSplit(prices, unit, target, limit) {
 
 function smartCalc() {
   const sm = S.smart;
+  $('smFix').style.display = 'none'; $('smFix').innerHTML = '';
   const side = sm.side, cash = num($('cash')), bf = (parseFloat($('bfee').value) || 0) / 100, sf = (parseFloat($('sfee').value) || 0) / 100;
   // labels
   const goal = side === 'sell' ? (['net', 'profit', 'profitPct'].includes(sm.sellGoal) ? sm.sellGoal : 'net') : 'cash';
@@ -765,11 +767,11 @@ function smartCalc() {
       A = { lots: prices.map(() => 0), total: 0 };
       warn.push(t('Every price in the ladder is at or below break-even ({b}). Raise the price.', { b: nf(snapTick(avg / (1 - sf) + 1e-9, 1)) }));
     } else {
-      smartRes = smartSellSplit(prices, unit, target, limit);
+      smartRes = smartSellSplit(prices, unit, target, limit, !!sm.closest);
       A = { lots: smartRes.lots, total: smartRes.total };
       if (needsPos && prices.some(p => unit(p) <= 0)) warn.push(t("Tranches at or below break-even ({b}) can't add profit, so they get 0 lot.", { b: nf(snapTick(avg / (1 - sf) + 1e-9, 1)) }));
       if (!smartRes.reached) warn.push(t('At these prices the target needs about {n} lot (even tilted toward the top), but the maximum is {l} lot. The plan sells {l} lot; raise the prices or the maximum to reach the target.', { n: nf(smartRes.needTilt), l: nf(limit) }));
-      $('smSplitHint').innerHTML = !smartRes.reached ? t('Smart: steepest tilt toward the higher prices (the target does not fit).') : smartRes.even ? t('Smart: equal lots per tranche already reach the target.')
+      $('smSplitHint').innerHTML = sm.closest ? t('Smart: as close to the target as possible (lots concentrated at the highest prices).') : !smartRes.reached ? t('Smart: steepest tilt toward the higher prices (the target does not fit).') : smartRes.even ? t('Smart: equal lots per tranche already reach the target.')
         : t('Smart: lots tilted toward the higher prices so the target fits within <b>{l} lot</b>.', { l: nf(limit) });
     }
   } else if (needsPos) {
@@ -834,6 +836,49 @@ function smartCalc() {
     </tbody></table></div>`;
   $('smWarn').style.display = warn.length ? 'block' : 'none';
   $('smWarn').innerHTML = warn.map(x => '⚠ ' + x).join('<br>');
+
+  // Sell target not reached: offer one-tap changes that reach it (or get as close as possible)
+  const reachedNow = (needsPos ? plTot : tot) >= target - 1e-6;
+  if (side === 'sell' && !reachedNow && avg >= 0) {
+    const posLimit = isFinite(maxLots) ? maxLots : Infinity;
+    const limit = Math.min(posLimit, capOn ? cap : Infinity);
+    const unitFn = needsPos ? (p => p * 100 * (1 - sf) - avg * 100) : (p => p * 100 * (1 - sf));
+    const fits = (pr, L) => pr.length && pr.some(p => unitFn(p) > 0) && smartSellSplit(pr, unitFn, target, L).reached;
+    const fixes = [];
+    // 1) raise the maximum lots (as long as the position allows it)
+    if (isFinite(posLimit) && capOn && cap < posLimit && fits(prices, posLimit)) {
+      let lo = cap, hi = posLimit;
+      while (hi - lo > 1) { const m = Math.floor((lo + hi) / 2); if (fits(prices, m)) hi = m; else lo = m; }
+      fixes.push({ label: t('Raise the maximum to <b>{l} lot</b> ({p}% of position)', { l: nf(hi), p: nf(hi / Math.max(1, posLots) * 100, 1) }),
+                   apply: () => { S.smart.max = String(hi); S.smart.maxMode = 'lots'; } });
+    }
+    // 2) widen the ladder (more ticks between tranches; the starting price stays)
+    if (sm.anchor === 'start') {
+      for (let kk = k + 1; kk <= 80; kk++) {
+        const pr = smartLadder(side, 'start', price, n, kk).prices;
+        if (pr.length < n) break;
+        if (fits(pr, limit)) { fixes.push({ label: t('Widen to <b>{k} ticks</b> between tranches (top price {p})', { k: kk, p: nf(Math.max(...pr)) }), apply: () => { S.smart.ticks = String(kk); } }); break; }
+      }
+    }
+    // 3) shift the whole ladder up
+    for (let m = 1; m <= 200; m++) {
+      const start = stepTicks(snapTick(price, 0), m);
+      const pr = smartLadder(side, sm.anchor, start, n, k).prices;
+      if (fits(pr, limit)) { fixes.push({ label: t('Shift the ladder up {m} ticks ({a} → {b})', { m, a: nf(Math.min(...pr)), b: nf(Math.max(...pr)) }), apply: () => { S.smart.price = String(start); } }); break; }
+    }
+    // 4) closest possible with the current prices and maximum
+    const realFixes = fixes.length;
+    if (!sm.closest) fixes.push({ label: t('Get as close as possible with the current prices and maximum'), apply: () => { S.smart.split = 'smart'; S.smart.closest = true; } });
+    $('smFix').innerHTML = `<div class="hint" style="margin-bottom:6px">${t('To reach the target:')}</div>` +
+      fixes.map((f, i) => `<button class="btn small" data-fix="${i}" style="display:block;width:100%;text-align:left;margin-bottom:6px">${f.label}</button>`).join('') +
+      (!realFixes ? `<div class="hint">${t('No change within 200 ticks or the whole position reaches this target.')}</div>` : '');
+    $('smFix').style.display = 'block';
+    $('smFix').querySelectorAll('[data-fix]').forEach(b => b.onclick = () => {
+      fixes[+b.dataset.fix].apply();
+      for (const [id, key] of Object.entries({ smMax: 'max', smMaxMode: 'maxMode', smTicks: 'ticks', smPrice: 'price', smSplit: 'split' })) $(id).value = S.smart[key];
+      smartCalc(); save();
+    });
+  }
 }
 
 function bindSmart() {
@@ -841,7 +886,7 @@ function bindSmart() {
   for (const id in map) {
     $(id).value = S.smart[map[id]];
     $(id).addEventListener(id === 'smTarget' || id === 'smMax' || id === 'smPrice' || id === 'smN' || id === 'smTicks' ? 'input' : 'change', () => {
-      S.smart[map[id]] = $(id).value; smartCalc(); save();
+      S.smart[map[id]] = $(id).value; S.smart.closest = false; smartCalc(); save();
     });
   }
   $('smClose').onclick = () => { const c = num($('close')); if (isFinite(c)) { S.smart.price = String(c); $('smPrice').value = c; smartCalc(); save(); } };
