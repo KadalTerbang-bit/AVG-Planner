@@ -12,12 +12,18 @@
 <style>
   :root{
     --bg:#0b1220; --card:#111a2e; --card2:#16223b; --line:#24324f;
-    --text:#e6edf7; --muted:#8fa0bd; --accent:#10b981; --accent2:#34d399;
+    --text:#e6edf7; --muted:#8fa0bd; --accent:#10b981;
     --warn:#f59e0b; --bad:#ef4444; --good:#22c55e; --radius:14px;
+    --input:var(--input); --sunken:var(--sunken); --onAccent:var(--onAccent);
+    --fs:15px; --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; --pad:14px; --gap:14px; --bgimg:none;
+    /* derived from the colours above, so a theme only needs the main ones */
+    --accent2:color-mix(in srgb, var(--accent) 70%, #fff);
+    --accentSoft:color-mix(in srgb, var(--accent) 16%, var(--card));
+    --warnSoft:color-mix(in srgb, var(--warn) 14%, var(--card));
   }
   *{box-sizing:border-box}
   html,body{margin:0;background:var(--bg);color:var(--text);
-    font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+    font:var(--fs)/1.45 var(--font);-webkit-text-size-adjust:100%;background-image:var(--bgimg);background-attachment:fixed}
   .wrap{max-width:980px;margin:0 auto;padding:14px 14px 40px}
   header{display:flex;align-items:center;gap:10px;margin:4px 2px 14px}
   header img{width:34px;height:34px;border-radius:8px}
@@ -26,43 +32,43 @@
   .hdr-r{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
   #langSel{width:auto;padding:4px 8px;font-size:12px;border-radius:999px}
   #offline{font-size:11px;padding:4px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
-  #offline.ok{color:var(--accent2);border-color:#1f5f4b}
-  .grid{display:grid;gap:14px}
+  #offline.ok{color:var(--accent);border-color:color-mix(in srgb, var(--accent) 45%, var(--line))}
+  .grid{display:grid;gap:var(--gap)}
   @media(min-width:860px){.grid{grid-template-columns:1fr 1fr}.span2{grid-column:1/-1}}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:var(--pad)}
   .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin:0 0 10px;font-weight:600}
-  .step{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#04281d;font-size:11px;font-weight:800;margin-right:6px}
-  button,.btn{appearance:none;border:0;border-radius:10px;padding:11px 14px;font:inherit;font-weight:600;cursor:pointer;
+  .step{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--onAccent);font-size:11px;font-weight:800;margin-right:6px}
+  button,.btn{appearance:none;border:0;border-radius:calc(var(--radius) * .72);padding:11px 14px;font:inherit;font-weight:600;cursor:pointer;
     background:var(--card2);color:var(--text);border:1px solid var(--line)}
-  .btn.primary{background:var(--accent);color:#04281d;border-color:var(--accent)}
+  .btn.primary{background:var(--accent);color:var(--onAccent);border-color:var(--accent)}
   .btn.small{padding:6px 10px;font-size:13px}
   .btn.ghost{background:transparent}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .hint{font-size:12px;color:var(--muted)}
   label{display:block;font-size:12px;color:var(--muted);margin:0 0 4px}
-  input[type=number],input[type=text]{width:100%;background:#0a1324;color:var(--text);border:1px solid var(--line);
-    border-radius:10px;padding:10px 11px;font:inherit;font-variant-numeric:tabular-nums}
-  input:focus{outline:2px solid #1f6f57;border-color:#1f6f57}
+  input[type=number],input[type=text]{width:100%;background:var(--input);color:var(--text);border:1px solid var(--line);
+    border-radius:calc(var(--radius) * .72);padding:10px 11px;font:inherit;font-variant-numeric:tabular-nums}
+  input:focus{outline:2px solid var(--accent);border-color:var(--accent)}
   .fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .fields .full{grid-column:1/-1}
-  .progress{height:6px;background:#0a1324;border-radius:99px;overflow:hidden;margin-top:10px;display:none}
+  .progress{height:6px;background:var(--input);border-radius:99px;overflow:hidden;margin-top:10px;display:none}
   .progress>div{height:100%;width:0;background:var(--accent);transition:width .2s}
   #status{margin-top:8px;font-size:13px;color:var(--muted);min-height:18px}
   #thumb{display:none;margin-top:10px;max-width:100%;max-height:120px;border-radius:8px;border:1px solid var(--line)}
-  .holding{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px;cursor:pointer;background:#0d1628}
-  .holding.sel{border-color:var(--accent);background:#0c2219}
+  .holding{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px;cursor:pointer;background:var(--sunken)}
+  .holding.sel{border-color:var(--accent);background:var(--accentSoft)}
   .holding .tk{font-weight:800;font-size:16px;min-width:52px}
   .holding .meta{font-size:12px;color:var(--muted);flex:1;min-width:0}
   .holding .meta b{color:var(--text);font-weight:600}
   .badge{font-size:11px;padding:3px 7px;border-radius:99px;white-space:nowrap}
-  .badge.ok{background:#0f3a2c;color:var(--accent2)}
-  .badge.warn{background:#3d2c0a;color:var(--warn)}
+  .badge.ok{background:var(--accentSoft);color:var(--accent)}
+  .badge.warn{background:var(--warnSoft);color:var(--warn)}
   .cashline{font-size:13px;color:var(--muted);margin-top:4px}
   .cashline b{color:var(--text)}
   .buy{display:grid;grid-template-columns:1fr 104px 1fr auto;gap:8px;align-items:end;margin-bottom:2px}
   .tinfo{font-size:12px;color:var(--muted);margin:2px 2px 12px;min-height:16px;font-variant-numeric:tabular-nums}
   .tinfo b{color:var(--text)}
-  select{width:100%;background:#0a1324;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 8px;font:inherit}
+  select{width:100%;background:var(--input);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 8px;font:inherit}
   .tot td{font-weight:700;border-top:2px solid var(--line)}
   .tscroll{overflow-x:auto;margin-top:12px}
   .buy .x{padding:10px 12px}
@@ -71,7 +77,7 @@
   .big{font-size:34px;font-weight:800;letter-spacing:-.5px;font-variant-numeric:tabular-nums;line-height:1.1}
   .delta{font-size:14px;font-weight:600;margin-top:4px}
   .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
-  .stat{background:#0d1628;border:1px solid var(--line);border-radius:12px;padding:10px}
+  .stat{background:var(--sunken);border:1px solid var(--line);border-radius:12px;padding:10px}
   .stat .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
   .stat .v{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:2px;word-break:break-word}
   .stat .s{font-size:11px;color:var(--muted)}
@@ -81,27 +87,50 @@
   th:first-child,td:first-child{text-align:left}
   th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase}
   details{margin-top:10px} summary{cursor:pointer;color:var(--muted);font-size:12px}
-  pre{white-space:pre-wrap;font-size:11px;color:var(--muted);background:#0a1324;padding:8px;border-radius:8px;max-height:220px;overflow:auto}
+  pre{white-space:pre-wrap;font-size:11px;color:var(--muted);background:var(--input);padding:8px;border-radius:8px;max-height:220px;overflow:auto}
   .empty{color:var(--muted);font-size:13px;padding:6px 0}
   #assistBar{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));display:flex;gap:10px;z-index:50}
   .abtn{width:52px;height:52px;border-radius:50%;font-size:22px;padding:0;background:var(--card2);border:1px solid var(--line);box-shadow:0 6px 18px rgba(0,0,0,.45)}
   .abtn.on{background:var(--accent);border-color:var(--accent)}
   #micBtn.on{animation:pulse 1.2s infinite}
-  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(16,185,129,.6)}100%{box-shadow:0 0 0 16px rgba(16,185,129,0)}}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent)}100%{box-shadow:0 0 0 16px transparent}}
   #assistPanel{display:none;position:fixed;left:12px;right:12px;bottom:calc(78px + env(safe-area-inset-bottom));max-width:520px;margin:0 auto;z-index:51;
-    background:#0d1830;border:1px solid var(--accent);border-radius:14px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.55);font-size:14px}
+    background:var(--sunken);border:1px solid var(--accent);border-radius:14px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.55);font-size:14px}
   .ap-heard{font-style:italic;color:var(--muted);margin:4px 0 6px;word-break:break-word}
   .ap-desc{font-size:15px}
   .ap-ex{font-size:12px;color:var(--muted);margin-top:6px}
-  .ap-msg.ok{color:var(--accent2)} .ap-msg.bad{color:#fca5a5}
+  .ap-msg.ok{color:var(--accent)} .ap-msg.bad{color:var(--bad)}
   .ap-dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#ef4444;margin-right:4px;animation:pulse 1s infinite}
   #camBox{display:none;position:fixed;left:12px;bottom:calc(14px + env(safe-area-inset-bottom));width:120px;z-index:49;border-radius:12px;overflow:hidden;border:2px solid var(--accent);background:#000}
   #camVideo{width:120px;height:90px;object-fit:cover;transform:scaleX(-1);display:block}
   #camLabel{position:absolute;top:4px;left:6px;font-size:22px;text-shadow:0 1px 4px #000;color:#fff}
   #camLabel.txt{font-size:11px;background:rgba(0,0,0,.6);padding:1px 5px;border-radius:4px}
-  #camRingWrap{height:5px;background:#0a1324} #camRing{height:100%;width:0;background:var(--accent);transition:width .1s}
+  #camRingWrap{height:5px;background:var(--input)} #camRing{height:100%;width:0;background:var(--accent);transition:width .1s}
   .wrap{padding-bottom:90px}
-  .callout{border-left:3px solid var(--warn);background:#221a08;padding:8px 10px;border-radius:8px;font-size:13px;margin-top:10px;display:none}
+  .callout{border-left:3px solid var(--warn);background:var(--warnSoft);padding:8px 10px;border-radius:8px;font-size:13px;margin-top:10px;display:none}
+  /* appearance options */
+  html.glass .card{background:color-mix(in srgb, var(--card) 72%, transparent);backdrop-filter:blur(10px)}
+  html.flat .card{border-color:transparent;box-shadow:none}
+  html.shadow .card{box-shadow:0 8px 24px rgba(0,0,0,.28)}
+  html.nohints .hint:not([id]):not(.keep){display:none}
+  html.upper h2{text-transform:none;letter-spacing:0}
+  html.boldnum .v,html.boldnum .big{font-weight:900}
+  html.party body{background:linear-gradient(120deg,#12002b,#001b3a,#2a0030,#001f24);background-size:400% 400%;animation:drift 40s ease-in-out infinite}
+  @keyframes drift{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+  @media (prefers-reduced-motion: reduce){html.party:not(.forcemotion) body{animation:none}}
+  html.nomotion *{animation:none!important;transition:none!important}
+  #themeModal{display:none;position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);overflow:auto;padding:16px}
+  #themeModal .card{max-width:640px;margin:0 auto}
+  .swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+  .swatch{display:flex;align-items:center;gap:8px;padding:8px;border-radius:calc(var(--radius) * .72);border:1px solid var(--line);cursor:pointer;background:var(--sunken);font-size:13px;color:var(--text)}
+  .swatch.sel{border-color:var(--accent);outline:2px solid var(--accent)}
+  .swatch i{display:inline-flex;width:34px;height:20px;border-radius:5px;overflow:hidden;flex:none}
+  .swatch i b{flex:1}
+  .crow{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+  .crow label{display:flex;align-items:center;gap:8px;margin:0;padding:6px 8px;border:1px solid var(--line);border-radius:calc(var(--radius) * .72);background:var(--sunken);color:var(--text);font-size:13px}
+  .crow input[type=color]{width:34px;height:26px;border:0;padding:0;background:none;flex:none}
+  input[type=range]{width:100%;accent-color:var(--accent)}
+  .tsec{margin-top:14px} .tsec>h3{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin:0 0 8px}
 </style>
 </head>
 <body>
@@ -109,7 +138,7 @@
   <header>
     <img src="icons/icon-192.png" alt="">
     <div><h1>Average Price Planner</h1><div class="sub">Scan portfolio → plan buy → new average</div></div>
-    <div class="hdr-r"><select id="langSel" aria-label="Language"><option value="en">EN</option><option value="id">ID</option></select><span id="offline" data-dyn>Preparing offline…</span></div>
+    <div class="hdr-r"><div style="display:flex;gap:6px"><button class="btn small" id="themeBtn" title="Appearance" style="padding:4px 10px">🎨</button><select id="langSel" aria-label="Language"><option value="en">EN</option><option value="id">ID</option></select></div><span id="offline" data-dyn>Preparing offline…</span></div>
   </header>
 
   <div class="grid">
@@ -276,6 +305,37 @@
   <p class="hint" style="text-align:center;margin-top:18px">IDX lot = 100 shares · Works offline after the first load</p>
 </div>
 
+<!-- Appearance -->
+<div id="themeModal">
+  <section class="card">
+    <div class="row" style="justify-content:space-between"><h2 style="margin:0">🎨 Appearance</h2><button class="btn small" id="themeClose">✕</button></div>
+    <div class="tsec"><h3>Themes</h3><div class="swatches" id="themeList" data-dyn></div>
+      <div class="hint keep" id="partyNote" style="margin-top:6px">Party slowly cycles neon colours. It never flashes, so it stays safe for people with photosensitive epilepsy.</div></div>
+    <div class="tsec"><h3>Colours</h3><div class="crow" id="colorList" data-dyn></div></div>
+    <div class="tsec"><h3>Text</h3>
+      <div class="fields">
+        <div><label>Font</label><select id="thFont">
+          <option value="system">System</option><option value="rounded">Rounded</option><option value="serif">Serif</option>
+          <option value="mono">Monospace</option><option value="condensed">Condensed</option><option value="comic">Playful</option></select></div>
+        <div><label>Text size <span id="thFsV" data-dyn></span></label><input id="thFs" type="range" min="12" max="20" step="1"></div>
+      </div>
+      <label class="toggle"><input id="thBoldNum" type="checkbox"><span>Extra-bold numbers</span></label>
+      <label class="toggle"><input id="thHints" type="checkbox"><span>Hide help texts</span></label></div>
+    <div class="tsec"><h3>Layout</h3>
+      <div class="fields">
+        <div><label>Corner roundness <span id="thRadV" data-dyn></span></label><input id="thRad" type="range" min="0" max="28" step="1"></div>
+        <div><label>Spacing</label><select id="thDensity"><option value="compact">Compact</option><option value="normal">Normal</option><option value="roomy">Roomy</option></select></div>
+        <div><label>Cards</label><select id="thCards"><option value="bordered">Bordered</option><option value="flat">Flat</option><option value="shadow">Shadow</option><option value="glass">Glass</option></select></div>
+        <div><label>Background</label><select id="thBg"><option value="solid">Solid</option><option value="gradient">Gradient</option><option value="dots">Dots</option><option value="grid">Grid lines</option></select></div>
+      </div></div>
+    <div class="tsec"><h3>Motion</h3>
+      <label class="toggle"><input id="thNoMotion" type="checkbox"><span>Turn off all animations</span></label></div>
+    <div class="tsec"><h3>Share a theme</h3>
+      <div class="row"><button class="btn small" id="thCopy">Copy theme code</button><button class="btn small" id="thPaste">Paste theme code</button><button class="btn small ghost" id="thReset">Reset to default</button></div>
+      <div class="hint" id="thMsg" data-dyn style="margin-top:6px"></div></div>
+  </section>
+</div>
+
 <!-- Voice + gestures -->
 <div id="assistPanel" data-dyn></div>
 <div id="camBox"><video id="camVideo" playsinline muted></video><div id="camLabel" data-dyn></div><div id="camRingWrap"><div id="camRing"></div></div></div>
@@ -287,6 +347,7 @@
 
 <script src="i18n.js"></script>
 <script src="parser.js"></script>
+<script src="theme.js"></script>
 <script src="vendor/tesseract.min.js"></script>
 <script>
 'use strict';
@@ -1587,6 +1648,7 @@ function applyLang(lang) {
   document.documentElement.lang = LANG;
   document.title = t('Average Price Planner');
   translateStatic(document.querySelector('.wrap'));
+  translateStatic($('themeModal')); $('themeBtn').title = t('Appearance'); if (window.AppTheme && $('themeModal').style.display === 'block') AppTheme.renderPanel();
   [['micBtn', 'Voice command'], ['camBtn', 'Hand gestures'], ['undoBtn', 'Undo']].forEach(([id, k]) => { const el = $(id); if (el) el.title = t(k); });
   $('offline').textContent = t(OFFLINE_TXT[offlineState]);
   renderHoldings(); renderBuys(); renderSells(); recalc();
