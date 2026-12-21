@@ -279,6 +279,9 @@
           <div style="display:flex;gap:6px"><input id="sellMax" type="number" inputmode="decimal" step="any" placeholder="no limit" style="flex:1;min-width:0">
           <select id="sellMaxMode" style="width:150px"><option value="pct">% of position</option><option value="lots">Lots</option></select></div>
           <div class="hint" id="sellMaxHint" data-dyn style="margin-top:4px"></div></div>
+        <div><label>Target net proceeds (Rp)</label><input id="sellTgtNet" type="number" inputmode="decimal" step="any" placeholder="optional"></div>
+        <div><label>Target profit (Rp)</label><input id="sellTgtProfit" type="number" inputmode="decimal" step="any" placeholder="optional"></div>
+        <div class="full hint" id="sellTgtHint" data-dyn></div>
       </div>
       <div id="sells" data-dyn></div>
       <div class="row">
@@ -893,7 +896,7 @@ function smartCalc() {
     const pl = side === 'sell' && avg > 0 ? amount - avg * shs : NaN;
     return { p, lots, amount, pl, ticks: ticksBetween(prices[0], p) };
   });
-  SMART = { side, rows };
+  SMART = { side, rows, goal, target };
   $('smApply').disabled = !rows.some(r => r.lots > 0);
 
   const tot = rows.reduce((s, r) => s + r.amount, 0), lotsTot = rows.reduce((s, r) => s + r.lots, 0);
@@ -971,6 +974,11 @@ function bindSmart() {
     if (!SMART) return;
     const list = SMART.rows.filter(r => r.lots > 0).map(r => ({ price: String(r.p), mode: 'lots', value: String(r.lots) }));
     if (SMART.side === 'buy') { S.buys = list; renderBuys(); } else { S.sells = list; renderSells(); }
+    // carry the Smart planner's target over to the sell planner's target fields
+    if (SMART.side === 'sell' && SMART.target > 0) {
+      const id = SMART.goal === 'net' ? 'sellTgtNet' : 'sellTgtProfit';
+      $(id).value = Math.round(SMART.target); S.sellTargets = { net: $('sellTgtNet').value, profit: $('sellTgtProfit').value };
+    }
     // carry the Smart planner's maximum over, so "Leftover" tranches added later respect it
     if (parseFloat(S.smart.max) > 0) {
       const side = SMART.side; $(side + 'Max').value = S.smart.max; $(side + 'MaxMode').value = S.smart.maxMode === 'lots' ? 'lots' : 'pct';
@@ -984,9 +992,10 @@ function bindSmart() {
 
 /* ---------------- Tranche rows (buy + sell) ---------------- */
 const BUY_MODES  = [['lots', 'Lots'], ['pct', '% cash'], ['amt', 'Rp'], ['left', 'Leftover']];
-const SELL_MODES = [['lots', 'Lots'], ['pct', '% pos.'], ['amt', 'Rp'], ['left', 'Leftover']];
+const SELL_MODES = [['lots', 'Lots'], ['pct', '% pos.'], ['amt', 'Rp'], ['left', 'Leftover (lots)'], ['leftNet', 'Leftover (net proceeds)'], ['leftProfit', 'Leftover (profit)']];
+const isLeft = m => m === 'left' || m === 'leftNet' || m === 'leftProfit';
 const modeLabel = (side, m) => t(({ buy: { lots: 'Lots', pct: '% of cash', amt: 'Amount (Rp)', left: 'Leftover to maximum' },
-                                  sell: { lots: 'Lots', pct: '% of position', amt: 'Amount (Rp)', left: 'Leftover to maximum' } })[side][m] || m);
+                                  sell: { lots: 'Lots', pct: '% of position', amt: 'Amount (Rp)', left: 'Leftover to maximum', leftNet: 'Leftover to target net proceeds', leftProfit: 'Leftover to target profit' } })[side][m] || m);
 
 function renderTranches(side) {
   const list = side === 'buy' ? S.buys : S.sells, box = $(side === 'buy' ? 'buys' : 'sells');
@@ -996,7 +1005,7 @@ function renderTranches(side) {
       <div><label>${t(side === 'buy' ? 'Buy price #{n}' : 'Sell price #{n}', { n: i + 1 })}</label><input type="number" inputmode="decimal" step="any" data-i="${i}" data-k="price" value="${esc(tr.price)}"></div>
       <div><label>${t('Size by')}</label><select data-i="${i}" data-k="mode">${modes.map(([v, l]) => `<option value="${v}" ${tr.mode === v ? 'selected' : ''}>${t(l)}</option>`).join('')}</select></div>
       <div><label>${modeLabel(side, tr.mode)}</label>
-        ${tr.mode === 'left' ? `<input type="text" disabled value="${t('auto')}" style="opacity:.6">` : `<input type="number" inputmode="decimal" step="any" data-i="${i}" data-k="value" value="${esc(tr.value)}">`}</div>
+        ${isLeft(tr.mode) ? `<input type="text" disabled value="${t('auto')}" style="opacity:.6">` : `<input type="number" inputmode="decimal" step="any" data-i="${i}" data-k="value" value="${esc(tr.value)}">`}</div>
       <button class="btn x" data-del="${i}" title="${t('Remove')}" ${list.length === 1 ? 'disabled style="opacity:.35"' : ''}>✕</button>
     </div>
     <div class="tinfo" id="${side}Info${i}"></div>`).join('');
@@ -1017,6 +1026,7 @@ $('addSell').onclick = () => { S.sells.push({ price: '', mode: S.sells[S.sells.l
 $('atClose').onclick = () => fillClose(S.buys, 'buy');
 $('sellAtClose').onclick = () => fillClose(S.sells, 'sell');
 $('sellBase').onchange = () => { S.sellBase = $('sellBase').value; recalc(); };
+['sellTgtNet', 'sellTgtProfit'].forEach(id => $(id).addEventListener('input', () => { S.sellTargets = { net: $('sellTgtNet').value, profit: $('sellTgtProfit').value }; recalc(); }));
 ['buy', 'sell'].forEach(side => {
   $(side + 'Max').addEventListener('input', () => { S[side + 'Max'] = { v: $(side + 'Max').value, mode: $(side + 'MaxMode').value }; recalc(); });
   $(side + 'MaxMode').addEventListener('change', () => { S[side + 'Max'] = { v: $(side + 'Max').value, mode: $(side + 'MaxMode').value }; recalc(); });
@@ -1141,30 +1151,55 @@ function sellByAccount(SP, combined, sf) {
   return { rows, tot };
 }
 
-function planSells(baseSh, avg, cash, sf, maxLots) {
+function planSells(baseSh, avg, cash, sf, maxLots, targets) {
   const baseLots = Math.floor(baseSh / 100);
   const limit = isFinite(maxLots) ? Math.min(maxLots, baseLots) : baseLots;
-  let soldLots = 0, net = 0, pl = 0;
+  const tgt = targets || {};
   const rows = [];
-  // pass 1: lot sizes
+  // pass 1: tranches with their own size
   S.sells.forEach((tr, i) => {
     const p = parseFloat(tr.price), v = parseFloat(tr.value);
     const r = { i, p, mode: tr.mode, input: v, lots: 0, note: '' };
-    if (!(p > 0) || (tr.mode !== 'left' && !(v > 0))) { r.skip = true; rows.push(r); return; }
+    if (!(p > 0) || (!isLeft(tr.mode) && !(v > 0))) { r.skip = true; rows.push(r); return; }
     if (tr.mode === 'lots') r.lots = Math.floor(v);
     else if (tr.mode === 'pct') r.lots = Math.floor(baseLots * v / 100 + 1e-9);
     else if (tr.mode === 'amt') r.lots = Math.ceil(v / (p * 100 * (1 - sf)) - 1e-9);
     rows.push(r);
   });
-  const lefts = rows.filter(r => !r.skip && r.mode === 'left');
+  const live = rows.filter(r => !r.skip);
+  // pass 2: "Leftover (lots)" fills up to the maximum lots
+  const lefts = live.filter(r => r.mode === 'left');
   if (lefts.length) {
-    const fixedLots = rows.filter(r => !r.skip && r.mode !== 'left').reduce((s, r) => s + r.lots, 0);
-    shareLeftover(Math.max(0, limit - fixedLots), lefts.length).forEach((l, j) => {
+    const fixed = live.filter(r => !isLeft(r.mode)).reduce((s, r) => s + r.lots, 0);
+    shareLeftover(Math.max(0, limit - fixed), lefts.length).forEach((l, j) => {
       lefts[j].lots = l;
       lefts[j].note = isFinite(maxLots) ? t('leftover of max {m} lot', { m: nf(limit) }) : t('rest of the position');
     });
   }
-  // pass 2: cap by what is still held (and the maximum), then proceeds and P/L
+  // what the other tranches already bring in, after the position/maximum cap
+  const capRun = list => { let used = 0; for (const r of rows) { if (r.skip || !list.includes(r)) continue; r.lots = Math.max(0, Math.min(r.lots, limit - used)); used += r.lots; } return used; };
+  const netOf = r => r.p * r.lots * 100 * (1 - sf), plOf = r => r.lots * 100 * (r.p * (1 - sf) - avg);
+  // pass 3: "Leftover (net proceeds / profit)" sell just enough to reach the planner's target
+  for (const kind of ['leftNet', 'leftProfit']) {
+    const vl = live.filter(r => r.mode === kind);
+    if (!vl.length) continue;
+    const target = kind === 'leftNet' ? tgt.net : tgt.profit;
+    if (!(target > 0)) { vl.forEach(r => { r.skip = true; r.note = t(kind === 'leftNet' ? 'set the target net proceeds above' : 'set the target profit above'); }); continue; }
+    const others = live.filter(r => !r.skip && r.mode !== kind && !(isLeft(r.mode) && r.mode !== 'left' && r.lots === 0));
+    capRun(others);
+    const have = others.reduce((s, r) => s + (kind === 'leftNet' ? netOf(r) : plOf(r)), 0);
+    let need = Math.max(0, target - have);
+    vl.forEach((r, j) => {
+      const share = need / (vl.length - j);
+      const per = kind === 'leftNet' ? r.p * 100 * (1 - sf) : r.p * 100 * (1 - sf) - avg * 100;
+      if (per <= 0) { r.lots = 0; r.note = t('at or below break-even ({b}): adds no profit', { b: nf(snapTick(avg / (1 - sf) + 1e-9, 1)) }); return; }
+      r.lots = Math.ceil(share / per - 1e-9);
+      need -= Math.min(share, r.lots * per);
+      r.note = need <= 0 && share > 0 ? t(kind === 'leftNet' ? 'reaches the target net proceeds' : 'reaches the target profit') : share <= 0 ? t('target already reached by the other tranches') : '';
+    });
+  }
+  // pass 4: cap by what is still held (and the maximum), then proceeds and P/L, in tranche order
+  let soldLots = 0, net = 0, pl = 0;
   rows.forEach(r => {
     if (r.skip) return;
     const avail = limit - soldLots;
@@ -1178,7 +1213,7 @@ function planSells(baseSh, avg, cash, sf, maxLots) {
     r.remLots = baseLots - soldLots; r.cashAfter = (isFinite(cash) ? cash : 0) + net;
   });
   const act = rows.filter(r => !r.skip && r.lots > 0);
-  return { rows, act, baseLots, soldLots, net, pl, maxLots: limit, gross: act.reduce((s, r) => s + r.gross, 0), fees: act.reduce((s, r) => s + r.fee, 0),
+  return { rows, act, baseLots, soldLots, net, pl, maxLots: limit, targets: tgt, gross: act.reduce((s, r) => s + r.gross, 0), fees: act.reduce((s, r) => s + r.fee, 0),
            remLots: baseLots - soldLots, cashAfter: (isFinite(cash) ? cash : 0) + net, cashKnown: isFinite(cash) };
 }
 
@@ -1255,14 +1290,21 @@ function recalc() {
   const baseAvg = after ? B.newAvg : A;
   const baseCash = after ? B.cashAfter : cash;
   const sellMax = plannerMax('sell', Math.floor(baseSh / 100)); maxHint('sell', sellMax, Math.floor(baseSh / 100));
-  const SP = planSells(baseSh, isFinite(baseAvg) ? baseAvg : 0, baseCash, sf, sellMax);
+  const sellTargets = { net: num($('sellTgtNet')), profit: num($('sellTgtProfit')) };
+  const SP = planSells(baseSh, isFinite(baseAvg) ? baseAvg : 0, baseCash, sf, sellMax, sellTargets);
+  {
+    const parts = [];
+    if (sellTargets.net > 0) parts.push(t('net proceeds {a} of {b}', { a: nf(SP.net), b: nf(sellTargets.net) }) + (SP.net >= sellTargets.net - 1 ? ' ✓' : ''));
+    if (sellTargets.profit > 0) parts.push(t('profit {a} of {b}', { a: nf(SP.pl), b: nf(sellTargets.profit) }) + (SP.pl >= sellTargets.profit - 1 ? ' ✓' : ''));
+    $('sellTgtHint').innerHTML = parts.length ? t('Plan reaches: {x}', { x: parts.join(' · ') }) : t('Targets are used by the "Leftover (net proceeds)" and "Leftover (profit)" tranches.');
+  }
   SP.rows.forEach(r => {
     const el = $('sellInfo' + r.i); if (!el) return;
-    if (r.skip) { el.innerHTML = ''; return; }
+    if (r.skip) { el.innerHTML = r.note ? `<span class="warnc">${r.note}</span>` : ''; return; }
     const tn = tickNote(r.p);
     el.innerHTML = (tn ? `<span class="warnc">⚠ ${tn}</span><br>` : '') + (r.mode === 'lots' ? '' : `→ <b>${nf(r.lots)} lot</b> · `) +
       t('net proceeds <b>{n}</b>', { n: nf(r.net) }) + ` · ${t('P/L')} <b class="${r.pl >= 0 ? 'good' : 'bad'}">${nf(r.pl)}</b> (${pct(r.ret)})` +
-      (r.note ? ` · <span class="${r.capped ? 'warnc' : 'hint'}">${r.note}</span>` : '');
+      (r.note ? ` · <span class="${r.capped || /break-even|impas/.test(r.note) ? 'warnc' : 'hint'}">${r.note}</span>` : '');
   });
   const sellPct = S.sells.filter(x => x.mode === 'pct').reduce((s, x) => s + (parseFloat(x.value) || 0), 0);
   const sw = [];
@@ -1428,7 +1470,7 @@ async function buildWorkbook() {
   const wb = new ExcelJS.Workbook(); wb.creator = 'Average Price Planner'; wb.created = new Date();
   const tk = L.tk || 'STOCK';
   const modeTxt = (side, r) => modeLabel(side, r.mode);
-  const inputTxt = r => r.mode === 'left' ? t('auto') : r.mode === 'pct' ? r.input / 100 : r.input;
+  const inputTxt = r => isLeft(r.mode) ? t('auto') : r.mode === 'pct' ? r.input / 100 : r.input;
 
   /* Buy Plan */
   const b = xlSheet(wb, t('Buy Plan'), `${t('Buy Plan')} · ${tk}`);
@@ -1535,7 +1577,7 @@ function planSnapshot() {
     app: 'avg-planner', v: 1,
     position: { ticker: ($('tk').value || '').toUpperCase(), avg: currentAvg(), shares: num($('shares')), close: num($('close')), cash: num($('cash')) },
     fees: { buy: S.bfee, sell: S.sfee, feeInAvg: S.feeInAvg },
-    buys: S.buys, sells: S.sells, sellBase: S.sellBase || 'current', smart: S.smart, buyMax: S.buyMax || null, sellMax: S.sellMax || null
+    buys: S.buys, sells: S.sells, sellBase: S.sellBase || 'current', smart: S.smart, buyMax: S.buyMax || null, sellMax: S.sellMax || null, sellTargets: S.sellTargets || null
   };
 }
 
@@ -1551,7 +1593,7 @@ const asNum = v => typeof v === 'number' ? v : (typeof v === 'string' && /^[\d.,
 const isLab = (label, en) => { const l = label.toLowerCase(); return l === en.toLowerCase() || l === String(I18N.id[en] || '').toLowerCase(); };
 function readVisiblePlan(wb) {
   const out = { position: {}, fees: {}, buys: [], sells: [], sellBase: 'current' };
-  const modeOf = x => /leftover|sisa/i.test(x) ? 'left' : /lot/i.test(x) ? 'lots' : /%/.test(x) ? 'pct' : 'amt';
+  const modeOf = x => /(leftover|sisa).*(net|bersih)/i.test(x) ? 'leftNet' : /(leftover|sisa).*(profit|untung)/i.test(x) ? 'leftProfit' : /leftover|sisa/i.test(x) ? 'left' : /lot/i.test(x) ? 'lots' : /%/.test(x) ? 'pct' : 'amt';
   function scanSheet(ws, side) {
     if (!ws) return false;
     let header = 0;
@@ -1576,7 +1618,7 @@ function readVisiblePlan(wb) {
       if (isLab(label, 'Total') || label === '') { header = -1; return; }
       if (header > 0) {
         const price = asNum(cellVal(row.getCell(2))), mode = modeOf(String(cellVal(row.getCell(3)) || '')), input = asNum(cellVal(row.getCell(4)));
-        if (price > 0 && mode === 'left') (side === 'buy' ? out.buys : out.sells).push({ price: String(price), mode, value: '' });
+        if (price > 0 && isLeft(mode)) (side === 'buy' ? out.buys : out.sells).push({ price: String(price), mode, value: '' });
         else if (price > 0 && input > 0) (side === 'buy' ? out.buys : out.sells).push({ price: String(price), mode, value: String(mode === 'pct' ? Math.round(input * 10000) / 100 : input) });
       }
     });
@@ -1623,7 +1665,8 @@ function cleanPlan(p) {
     position: { ticker: String(pos.ticker || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6),
                 avg: n(pos.avg), shares: n(pos.shares), close: n(pos.close), cash: n(pos.cash) },
     fees: { buy: n(f.buy), sell: n(f.sell), feeInAvg: typeof f.feeInAvg === 'boolean' ? f.feeInAvg : undefined },
-    buys: tr(p.buys, ['lots', 'pct', 'amt', 'left']), sells: tr(p.sells, ['pct', 'lots', 'amt', 'left']),
+    buys: tr(p.buys, ['lots', 'pct', 'amt', 'left']), sells: tr(p.sells, ['pct', 'lots', 'amt', 'left', 'leftNet', 'leftProfit']),
+    sellTargets: p.sellTargets ? { net: numStr(p.sellTargets.net), profit: numStr(p.sellTargets.profit) } : null,
     buyMax: p.buyMax ? { v: numStr(p.buyMax.v), mode: p.buyMax.mode === 'lots' ? 'lots' : 'pct' } : null,
     sellMax: p.sellMax ? { v: numStr(p.sellMax.v), mode: p.sellMax.mode === 'lots' ? 'lots' : 'pct' } : null,
     sellBase: p.sellBase === 'after' ? 'after' : 'current',
@@ -1648,6 +1691,7 @@ function applyPlan(raw) {
   S.buys = (p.buys && p.buys.length ? p.buys : [{ price: '', mode: 'lots', value: '' }]).map(t => ({ price: String(t.price ?? ''), mode: t.mode || 'lots', value: String(t.value ?? '') }));
   S.sells = (p.sells && p.sells.length ? p.sells : [{ price: '', mode: 'pct', value: '' }]).map(t => ({ price: String(t.price ?? ''), mode: t.mode || 'pct', value: String(t.value ?? '') }));
   S.sellBase = p.sellBase === 'after' ? 'after' : 'current'; $('sellBase').value = S.sellBase;
+  S.sellTargets = p.sellTargets; $('sellTgtNet').value = p.sellTargets ? p.sellTargets.net : ''; $('sellTgtProfit').value = p.sellTargets ? p.sellTargets.profit : '';
   ['buy', 'sell'].forEach(side => { const m = p[side + 'Max']; S[side + 'Max'] = m; $(side + 'Max').value = m ? m.v : ''; $(side + 'MaxMode').value = m ? m.mode : 'pct'; });
   if (p.smart) { S.smart = Object.assign({}, DEFAULT.smart, p.smart); for (const [id, k] of Object.entries({ smSide: 'side', smMax: 'max', smMaxMode: 'maxMode', smTarget: 'target', smTargetMode: 'targetMode', smSellGoal: 'sellGoal', smAnchor: 'anchor', smPrice: 'price', smN: 'n', smTicks: 'ticks', smSplit: 'split' })) $(id).value = S.smart[k]; }
   renderHoldings(); renderBuys(); renderSells(); recalc();
@@ -1679,6 +1723,7 @@ S.buys = (S.buys || []).map(b => b.mode ? b : { price: b.price || '', mode: 'lot
 if (!S.buys.length) S.buys = [{ price: '', mode: 'lots', value: '' }];
 if (!S.sells || !S.sells.length) S.sells = [{ price: '', mode: 'pct', value: '' }];
 $('sellBase').value = S.sellBase || 'current';
+if (S.sellTargets) { $('sellTgtNet').value = S.sellTargets.net || ''; $('sellTgtProfit').value = S.sellTargets.profit || ''; }
 ['buy', 'sell'].forEach(side => { const m = S[side + 'Max']; if (m) { $(side + 'Max').value = m.v || ''; $(side + 'MaxMode').value = m.mode === 'lots' ? 'lots' : 'pct'; } });
 S.smart = Object.assign({}, DEFAULT.smart, S.smart || {});
 bindSmart();
