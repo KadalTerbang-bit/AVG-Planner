@@ -184,7 +184,9 @@
         <div class="full"><label>Split</label><select id="smSplit">
           <option value="equal">Equal amount per tranche</option>
           <option value="lots">Equal lots per tranche</option>
-          <option value="pyramid">Pyramid (more at better prices)</option></select></div>
+          <option value="pyramid">Pyramid (more at better prices)</option>
+          <option value="smart">Smart (reach the target within the maximum lots)</option></select>
+          <div class="hint" id="smSplitHint" data-dyn style="margin-top:4px"></div></div>
       </div>
       <div id="smTickHint" data-dyn class="hint" style="margin-top:8px"></div>
       <div id="smOut" data-dyn style="margin-top:6px"></div>
@@ -669,6 +671,43 @@ function spreadLots(side, prices, L, split) {
   return lots;
 }
 
+// Smart split (sell): start from equal lots per tranche and, only if that needs more lots than allowed,
+// tilt the lots step by step toward the better (higher) prices until the target fits within the limit.
+// Returns the most even ladder that still reaches the target.
+function smartSellSplit(prices, unit, target, limit) {
+  const n = prices.length, u = prices.map(unit);
+  const ok = u.map(x => x > 0);
+  const rank = prices.map(p => p);                       // higher price = better for a sell
+  const lo = Math.min(...rank), hi = Math.max(...rank);
+  const w = a => rank.map((p, i) => ok[i] ? Math.exp(a * (hi > lo ? (p - lo) / (hi - lo) : 0)) : 0);
+  const lotsNeeded = a => { const ww = w(a), v = ww.reduce((s, x, i) => s + x * u[i], 0); return v > 0 ? target * ww.reduce((s, x) => s + x, 0) / v : Infinity; };
+  // the tilt is kept sensible: the top tranche never gets more than 20x the lots of the bottom one
+  const A_MAX = Math.log(20);
+  let alpha = 0, fits = true;
+  if (isFinite(limit) && lotsNeeded(0) > limit) {
+    if (lotsNeeded(A_MAX) > limit) { alpha = A_MAX; fits = false; }
+    else { let a0 = 0, a1 = A_MAX; for (let k = 0; k < 50; k++) { const m = (a0 + a1) / 2; if (lotsNeeded(m) > limit) a0 = m; else a1 = m; } alpha = a1; }
+  }
+  const ww = w(alpha), v = ww.reduce((s, x, i) => s + x * u[i], 0);
+  // when the target can't fit, use exactly the limit with the steepest allowed tilt
+  const kScale = !fits ? limit / ww.reduce((s, x) => s + x, 0) : v > 0 ? target / v : 0;
+  const exact = ww.map(x => x * kScale);
+  const lots = exact.map(x => Math.floor(x));
+  const sumL = () => lots.reduce((a, b) => a + b, 0), val = () => lots.reduce((s, l, i) => s + l * u[i], 0);
+  const cap = isFinite(limit) ? limit : Infinity;
+  // round up where the shortfall is biggest until the target is reached (or the limit hit)
+  for (let g = 0; g < 100000 && val() < target - 1e-6 && sumL() < cap; g++) {
+    let best = -1, bd = -Infinity;
+    for (let i = 0; i < n; i++) if (ok[i]) { const d = exact[i] - lots[i] + (i === n - 1 ? 1e-9 : 0); if (d > bd) { bd = d; best = i; } }
+    if (best < 0) break;
+    lots[best]++;
+  }
+  while (sumL() > cap) { const i = lots.findIndex(l => l > 0); lots[i]--; }
+  if (!fits) { let left = cap - sumL(); for (let i = n - 1; i >= 0 && left > 0; i--) if (ok[i]) { lots[i]++; left--; if (i === 0) i = n; } }
+  return { lots, alpha, total: val(), even: alpha === 0, reached: val() >= target - 1e-6,
+           needEqual: Math.ceil(lotsNeeded(0)), needTilt: Math.ceil(lotsNeeded(A_MAX)) };
+}
+
 function smartCalc() {
   const sm = S.smart;
   const side = sm.side, cash = num($('cash')), bf = (parseFloat($('bfee').value) || 0) / 100, sf = (parseFloat($('sfee').value) || 0) / 100;
@@ -716,28 +755,45 @@ function smartCalc() {
   if (side === 'sell' && LAST) maxLots = Math.floor((LAST.after ? LAST.B.totSh : LAST.S0) / 100);
   let A;
   const capOn = isFinite(cap) && cap >= 0;
-  if (needsPos) {
+  const split = sm.split === 'smart' && side === 'buy' ? 'equal' : sm.split;
+  let smartRes = null;
+  $('smSplitHint').textContent = sm.split === 'smart' && side === 'buy' ? t('Smart split is for sell plans; buy plans use equal amount per tranche.') : '';
+  if (sm.split === 'smart' && side === 'sell') {
+    const limit = Math.min(isFinite(maxLots) ? maxLots : Infinity, capOn ? cap : Infinity);
+    const unit = needsPos ? (p => p * 100 * (1 - sf) - avg * 100) : (p => p * 100 * (1 - sf));
+    if (needsPos && prices.every(p => unit(p) <= 0)) {
+      A = { lots: prices.map(() => 0), total: 0 };
+      warn.push(t('Every price in the ladder is at or below break-even ({b}). Raise the price.', { b: nf(snapTick(avg / (1 - sf) + 1e-9, 1)) }));
+    } else {
+      smartRes = smartSellSplit(prices, unit, target, limit);
+      A = { lots: smartRes.lots, total: smartRes.total };
+      if (needsPos && prices.some(p => unit(p) <= 0)) warn.push(t("Tranches at or below break-even ({b}) can't add profit, so they get 0 lot.", { b: nf(snapTick(avg / (1 - sf) + 1e-9, 1)) }));
+      if (!smartRes.reached) warn.push(t('At these prices the target needs about {n} lot (even tilted toward the top), but the maximum is {l} lot. The plan sells {l} lot; raise the prices or the maximum to reach the target.', { n: nf(smartRes.needTilt), l: nf(limit) }));
+      $('smSplitHint').innerHTML = !smartRes.reached ? t('Smart: steepest tilt toward the higher prices (the target does not fit).') : smartRes.even ? t('Smart: equal lots per tranche already reach the target.')
+        : t('Smart: lots tilted toward the higher prices so the target fits within <b>{l} lot</b>.', { l: nf(limit) });
+    }
+  } else if (needsPos) {
     // profit per lot = net sale value − cost at average price; only prices above break-even add profit
     const unitP = p => p * 100 * (1 - sf) - avg * 100;
     const okIdx = prices.map((p, i) => i).filter(i => unitP(prices[i]) > 0);
     const be = snapTick(avg / (1 - sf) + 1e-9, 1);
     if (okIdx.length < prices.length) warn.push(t("Tranches at or below break-even ({b}) can't add profit, so they get 0 lot.", { b: nf(be) }));
-    let sub = okIdx.length ? smartAllocate(side, okIdx.map(i => prices[i]), target, sm.split, unitP, maxLots) : { lots: [], total: 0 };
+    let sub = okIdx.length ? smartAllocate(side, okIdx.map(i => prices[i]), target, split, unitP, maxLots) : { lots: [], total: 0 };
     const lots = prices.map(() => 0); okIdx.forEach((i, j) => { lots[i] = sub.lots[j]; });
     A = { lots, total: sub.total };
     if (!okIdx.length) warn.push(t('Every price in the ladder is at or below break-even ({b}). Raise the price.', { b: nf(be) }));
     else if (A.total < target - 1e-6) warn.push(t("The position ({l} lot) isn't enough to reach a profit of {t} at these prices.", { l: nf(maxLots), t: nf(target) }));
   } else {
     const unit = side === 'buy' ? (p => p * 100 * (1 + bf)) : (p => p * 100 * (1 - sf));
-    A = smartAllocate(side, prices, target, sm.split, unit, maxLots);
+    A = smartAllocate(side, prices, target, split, unit, maxLots);
   }
   // the lot limit wins: if the target needs more lots, spread the maximum over the tranches instead
   let capHit = false;
-  if (capOn && A.lots.reduce((a, b) => a + b, 0) > cap) {
+  if (!smartRes && capOn && A.lots.reduce((a, b) => a + b, 0) > cap) {
     capHit = true;
     for (let i = warn.length - 1; i >= 0; i--) if (/\(\S+ lot\)/.test(warn[i]) && !/IDX|BEI/.test(warn[i])) warn.splice(i, 1);
     const eligible = needsPos ? prices.map((p, i) => i).filter(i => prices[i] * 100 * (1 - sf) - avg * 100 > 0) : prices.map((p, i) => i);
-    const spread = spreadLots(side, eligible.map(i => prices[i]), cap, sm.split);
+    const spread = spreadLots(side, eligible.map(i => prices[i]), cap, split);
     A = { lots: prices.map(() => 0) };
     eligible.forEach((i, j) => { A.lots[i] = spread[j]; });
   }
@@ -747,7 +803,7 @@ function smartCalc() {
   } else if (side === 'buy') {
     if (isFinite(cash) && target > cash + 0.5) warn.push(t('Target {t} is more than the cash available ({c}).', { t: nf(target), c: nf(cash) }));
     if (A.lots.some(l => l === 0)) warn.push(t('Some tranches got 0 lot: the target is too small for this many tranches.'));
-  } else if (!needsPos && !capHit) {
+  } else if (!needsPos && !capHit && !smartRes) {
     if (A.total < target - 1e-6) warn.push(t("The position ({l} lot) isn't enough to raise {t} at these prices.", { l: nf(maxLots), t: nf(target) }));
     if (A.lots.some(l => l === 0)) warn.push(t('Some tranches got 0 lot: the target is too small for this many tranches.'));
   }
@@ -1451,7 +1507,7 @@ function cleanPlan(p) {
     sellBase: p.sellBase === 'after' ? 'after' : 'current',
     smart: p.smart ? { side: sm.side === 'sell' ? 'sell' : 'buy', target: numStr(sm.target), targetMode: sm.targetMode === 'pct' ? 'pct' : 'amt', max: numStr(sm.max), maxMode: sm.maxMode === 'lots' ? 'lots' : 'pct', sellGoal: ['net', 'profit', 'profitPct'].includes(sm.sellGoal) ? sm.sellGoal : 'net',
                        anchor: sm.anchor === 'end' ? 'end' : 'start', price: numStr(sm.price), n: numStr(sm.n) || '5', ticks: numStr(sm.ticks) || '2',
-                       split: ['equal', 'lots', 'pyramid'].includes(sm.split) ? sm.split : 'equal' } : null
+                       split: ['equal', 'lots', 'pyramid', 'smart'].includes(sm.split) ? sm.split : 'equal' } : null
   };
 }
 
