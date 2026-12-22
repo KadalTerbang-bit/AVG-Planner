@@ -218,33 +218,55 @@
     try {
       const ExcelJS = await loadExcel();
       const wb = new ExcelJS.Workbook(); wb.creator = 'Average Price Planner'; wb.created = new Date();
-      const ws = xlSheet(wb, t('Realized'), t('Realized buy/sell'));
+      const ws = xlSheet(wb, t('Realized'), t('Realized buy/sell'), 15);
       const all = stats(R.items);
-      let r = xlInfo(ws, 4, 'Overall', [
-        ['Lots bought', all.bLots, XL.int], ['Cash used (incl. fee)', all.cash, XL.int],
-        ['Lots sold', all.sLots, XL.int], ['Cash gained (net of fee)', all.net, XL.int],
-        ['Realized profit', all.pl, XL.plInt], ['Net cash change', all.netCash, XL.plInt]]);
-      const accts = [...new Set(R.items.map(i => i.acct))].sort((a, b) => acctName(a).localeCompare(acctName(b)));
+      const BUY = t('Buy'), SELL = t('Sell');
+      const accts = [...new Set(R.items.map(i => i.acct))].sort((x, y) => acctName(x).localeCompare(acctName(y)));
+      const groups = [];
+      accts.forEach(a => [...new Set(R.items.filter(i => i.acct === a).map(i => i.ticker))].sort().forEach(tk => groups.push({ a, tk, its: R.items.filter(i => i.acct === a && i.ticker === tk) })));
+      const drowsData = R.items.slice().sort((x, y) => acctName(x.acct).localeCompare(acctName(y.acct)) || x.ticker.localeCompare(y.ticker) || (x.side < y.side ? -1 : x.side > y.side ? 1 : 0) || x.price - y.price);
+      // layout is fixed first so every formula knows where the other tables are
+      const overallRow = 4, overallN = 6;
+      const pHead = overallRow + overallN + 2, p0 = pHead + 2, p1 = p0 + groups.length - 1, pTot = p1 + 1;
+      const dHead = pTot + 2, d0 = dHead + 2, d1 = d0 + drowsData.length - 1;
+      const rng = c => `$${c}$${d0}:$${c}$${d1}`;
+      const sumifs = (col, r, side) => `SUMIFS(${rng(col)},${rng('B')},$A${r},${rng('C')},$B${r},${rng('D')},"${side}")`;
+      // Overall block (sums of the per-portfolio table)
+      xlInfo(ws, overallRow, 'Overall', [
+        ['Lots bought', F(`C${pTot}`, all.bLots), XL.int], ['Cash used (incl. fee)', F(`E${pTot}`, all.cash), XL.int],
+        ['Lots sold', F(`G${pTot}`, all.sLots), XL.int], ['Cash gained (net of fee)', F(`I${pTot}`, all.net), XL.int],
+        ['Realized profit', F(`J${pTot}`, all.pl), XL.plInt], ['Net cash change', F(`K${pTot}`, all.netCash), XL.plInt]]);
       const head = (row, txt) => { const c = ws.getCell(row, 1); c.value = t(txt); c.font = { bold: true, size: 11, color: { argb: XL.darkGreen } }; };
-      head(r, 'Per portfolio');
+      head(pHead, 'Per portfolio');
       const pcols = [{ h: 'Portfolio', w: 22 }, { h: 'Ticker', w: 9 }, { h: 'Lots bought', w: 12, f: XL.int }, { h: 'Planned buy lots', w: 12, f: XL.int },
         { h: 'Cash used', w: 15, f: XL.int }, { h: 'Avg after buys', w: 12, f: XL.dec2 }, { h: 'Lots sold', w: 12, f: XL.int }, { h: 'Planned sell lots', w: 12, f: XL.int },
         { h: 'Cash gained', w: 15, f: XL.int }, { h: 'Realized profit', w: 15, f: XL.plInt, pl: true }, { h: 'Net cash change', w: 15, f: XL.plInt, pl: true }];
-      const prow = [];
-      accts.forEach(a => [...new Set(R.items.filter(i => i.acct === a).map(i => i.ticker))].sort().forEach(tk => {
-        const its = R.items.filter(i => i.acct === a && i.ticker === tk), s = stats(its), aa = avgAfter(its);
-        prow.push([acctName(a), tk, s.bLots, s.bPlan, s.cash, s.bLots && isFinite(aa) ? aa : null, s.sLots, s.sPlan, s.net, s.pl, s.netCash]);
-      }));
-      r = xlTable(ws, r + 1, pcols, prow, ['Total', null, all.bLots, all.bPlan, all.cash, null, all.sLots, all.sPlan, all.net, all.pl, all.netCash]) + 1;
-      head(r, 'Tranches');
+      const prow = groups.map((g, gi) => {
+        const R = p0 + gi, st = stats(g.its), aa = avgAfter(g.its);
+        const base = g.its.find(i => i.side === 'buy' && isFinite(i.avg) && isFinite(i.held));
+        const costCol = g.its.some(i => i.side === 'buy' && !i.feeInAvg) ? 'L' : 'M';
+        const avgF = base ? F(`IF(C${R}=0,"",(${base.avg}*${base.held}+${sumifs(costCol, R, BUY)})/(${base.held}+C${R}*100))`, st.bLots && isFinite(aa) ? aa : '') : '';
+        return [acctName(g.a), g.tk, F(sumifs('H', R, BUY), st.bLots), F(sumifs('G', R, BUY), st.bPlan), F(sumifs('M', R, BUY), st.cash), avgF,
+          F(sumifs('H', R, SELL), st.sLots), F(sumifs('G', R, SELL), st.sPlan), F(sumifs('N', R, SELL), st.net), F(sumifs('O', R, SELL), st.pl), F(`I${R}-E${R}`, st.netCash)];
+      });
+      xlTable(ws, pHead + 1, pcols, prow, ['Total', null, F(`SUM(C${p0}:C${p1})`, all.bLots), F(`SUM(D${p0}:D${p1})`, all.bPlan), F(`SUM(E${p0}:E${p1})`, all.cash), null,
+        F(`SUM(G${p0}:G${p1})`, all.sLots), F(`SUM(H${p0}:H${p1})`, all.sPlan), F(`SUM(I${p0}:I${p1})`, all.net), F(`SUM(J${p0}:J${p1})`, all.pl), F(`SUM(K${p0}:K${p1})`, all.netCash)]);
+      head(dHead, 'Tranches');
       const dcols = [{ h: 'Date', w: 22 }, { h: 'Portfolio', w: 9 }, { h: 'Ticker', w: 12 }, { h: 'Side', w: 12 }, { h: 'Planned price', w: 15, f: XL.dec2 },
-        { h: 'Actual price', w: 12, f: XL.dec2 }, { h: 'Planned lots', w: 12, f: XL.int }, { h: 'Lots filled', w: 12, f: XL.int }, { h: 'Status', w: 15 },
+        { h: 'Actual price', w: 12, f: XL.dec2, inp: true }, { h: 'Planned lots', w: 12, f: XL.int, inp: true }, { h: 'Lots filled', w: 12, f: XL.int, inp: true }, { h: 'Status', w: 15 },
+        { h: 'Fee', w: 15, f: XL.pct, inp: true }, { h: 'Average price', w: 15, f: XL.dec2, inp: true }, { h: 'Gross value', w: 15, f: XL.int },
         { h: 'Cash used', w: 15, f: XL.int }, { h: 'Cash gained', w: 15, f: XL.int }, { h: 'Realized profit', w: 15, f: XL.plInt, pl: true }];
-      const drows = R.items.slice().sort((x, y) => acctName(x.acct).localeCompare(acctName(y.acct)) || x.ticker.localeCompare(y.ticker) || (x.side < y.side ? -1 : x.side > y.side ? 1 : 0) || x.price - y.price)
-        .map(it => { const c = calc(it); return [it.date, acctName(it.acct), it.ticker, t(it.side === 'buy' ? 'Buy' : 'Sell'), it.price, it.fill, it.plan, it.lots, statusOf(it)[1],
-          it.side === 'buy' ? c.cash : null, it.side === 'sell' ? c.net : null, it.side === 'sell' && isFinite(c.pl) ? c.pl : null]; });
-      xlTable(ws, r + 1, dcols, drows, null);
-      const widths = [24, 10, 12, 13, 15, 13, 12, 12, 15, 15, 15, 15];
+      const [sOpen, sPart, sOver, sFull] = [t('open'), t('partly filled'), t('over plan'), t('filled')];
+      const drows = drowsData.map((it, k) => { const R = d0 + k, c = calc(it), sideTxt = it.side === 'buy' ? BUY : SELL;
+        return [it.date, acctName(it.acct), it.ticker, sideTxt, it.price, it.fill, it.plan, it.lots,
+          F(`IF(H${R}<=0,"${sOpen}",IF(H${R}<G${R},"${sPart}",IF(H${R}>G${R},"${sOver}","${sFull}")))`, statusOf(it)[1]),
+          it.fee, it.side === 'sell' && isFinite(it.avg) ? it.avg : '',
+          F(`F${R}*H${R}*100`, c.gross),
+          F(`IF(D${R}="${BUY}",L${R}*(1+J${R}),0)`, it.side === 'buy' ? c.cash : 0),
+          F(`IF(D${R}="${SELL}",L${R}*(1-J${R}),0)`, it.side === 'sell' ? c.net : 0),
+          F(`IF(AND(D${R}="${SELL}",ISNUMBER(K${R})),N${R}-K${R}*H${R}*100,0)`, it.side === 'sell' && isFinite(c.pl) ? c.pl : 0)]; });
+      xlTable(ws, dHead + 1, dcols, drows, null);
+      const widths = [22, 17, 10, 13, 14, 13, 12, 12, 13, 10, 13, 15, 15, 15, 15];
       widths.forEach((w, i) => ws.getColumn(i + 1).width = w);
       ws.views = [{ state: 'frozen', ySplit: 2, showGridLines: false }];
       const hid = wb.addWorksheet('_realized'); hid.state = 'veryHidden';

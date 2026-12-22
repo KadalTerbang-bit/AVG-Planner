@@ -1784,38 +1784,58 @@ const XL = {
   int: '#,##0', dec2: '#,##0.00', pct: '0.00%', plInt: '#,##0;[Red]-#,##0'
 };
 
-function xlSheet(wb, title, subtitle) {
+// Formula cell helper: F('B5*C5', 123) → Excel formula with a cached result, so the file shows the
+// numbers straight away and recalculates when an input is changed in Excel.
+const F = (f, v) => ({ __f: f, v });
+const isF = v => v && typeof v === 'object' && '__f' in v;
+const numOf = v => isF(v) ? v.v : v;
+const colL = n => { let s = ''; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s; };
+function xlSet(cell, v, fmt) {
+  const n = numOf(v);
+  if (isF(v)) cell.value = { formula: v.__f, result: typeof n === 'number' && isFinite(n) ? n : (typeof n === 'string' ? n : undefined) };
+  else cell.value = (typeof v === 'number' && !isFinite(v)) ? '–' : v;
+  if (fmt && (typeof n === 'number' || isF(v))) cell.numFmt = fmt;
+  return n;
+}
+const XL_INPUT = 'FF1D4ED8';   // blue = typed-in number (change it and the formulas follow)
+
+function xlSheet(wb, title, subtitle, lastCol) {
   const ws = wb.addWorksheet(title, { views: [{ showGridLines: false }], pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
-  ws.mergeCells('A1:N1');
+  const last = colL(lastCol || 14);
+  ws.mergeCells(`A1:${last}1`);
   const tc = ws.getCell('A1'); tc.value = subtitle;
   tc.font = { bold: true, size: 15, color: { argb: 'FFFFFFFF' } };
   tc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.navy } };
   tc.alignment = { vertical: 'middle', indent: 1 }; ws.getRow(1).height = 28;
-  ws.mergeCells('A2:N2');
-  const d = ws.getCell('A2'); d.value = t('Generated {d}', { d: new Date().toLocaleString(LANG === 'id' ? 'id-ID' : 'en-GB') }) + ' · ' + t('Average Price Planner');
+  ws.mergeCells(`A2:${last}2`);
+  const d = ws.getCell('A2'); d.value = t('Generated {d}', { d: new Date().toLocaleString(LANG === 'id' ? 'id-ID' : 'en-GB') }) + ' · ' + t('Average Price Planner') + ' · ' + t('Blue numbers are inputs; black numbers are formulas.');
   d.font = { italic: true, size: 9, color: { argb: 'FF64748B' } };
+  ws.refs = {};
   return ws;
 }
 
-// Two-column label/value block; returns next free row
+// Two-column label/value block; returns next free row. Each value's cell address is kept in
+// ws.refs[label] (absolute, e.g. $D$6) so formulas elsewhere can point at it.
+// pairs: [label, value, numFmt, isInput]
 function xlInfo(ws, startRow, heading, pairs) {
   const h = ws.getCell(startRow, 1); h.value = t(heading); h.font = { bold: true, size: 11, color: { argb: XL.darkGreen } };
   let r = startRow + 1;
-  for (const [label, value, fmt] of pairs) {
+  for (const [label, value, fmt, inp] of pairs) {
     ws.mergeCells(r, 1, r, 3); ws.mergeCells(r, 4, r, 5);
     const a = ws.getCell(r, 1), b = ws.getCell(r, 4);
     a.value = t(label); a.font = { color: { argb: 'FF475569' } };
     a.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.grey } };
-    b.value = (typeof value === 'number' && !isFinite(value)) ? '–' : value;
-    if (fmt && typeof value === 'number') b.numFmt = fmt;
-    b.font = { bold: true }; b.alignment = { horizontal: 'right' };
+    xlSet(b, value, fmt);
+    b.font = { bold: true, color: inp ? { argb: XL_INPUT } : undefined }; b.alignment = { horizontal: 'right' };
     [a, b].forEach(c => c.border = { bottom: { style: 'thin', color: { argb: XL.line } } });
+    ws.refs[label] = `$D$${r}`;
     r++;
   }
   return r + 1;
 }
 
-// Styled table: header row, body rows (zebra), optional total row; returns next free row
+// Styled table: header row, body rows (zebra), optional total row; returns next free row.
+// Cells may be plain values or F(formula, result). cols[i].inp marks typed-in columns (blue).
 function xlTable(ws, startRow, cols, rows, total) {
   const hr = ws.getRow(startRow);
   cols.forEach((c, i) => {
@@ -1829,25 +1849,25 @@ function xlTable(ws, startRow, cols, rows, total) {
   rows.forEach((vals, ri) => {
     const row = ws.getRow(startRow + 1 + ri);
     vals.forEach((v, i) => {
-      const cell = row.getCell(i + 1);
-      cell.value = (typeof v === 'number' && !isFinite(v)) ? '–' : v;
-      if (cols[i].f && typeof v === 'number') cell.numFmt = cols[i].f;
-      cell.alignment = { horizontal: typeof v === 'number' ? 'right' : (i === vals.length - 1 ? 'left' : 'center') };
+      const cell = row.getCell(i + 1), n = xlSet(cell, v, cols[i].f);
+      const num = typeof n === 'number' || isF(v);
+      cell.alignment = { horizontal: num ? 'right' : (i === vals.length - 1 ? 'left' : 'center') };
       if (ri % 2) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.grey } };
       cell.border = { bottom: { style: 'hair', color: { argb: XL.line } } };
-      if (cols[i].pl && typeof v === 'number') cell.font = { color: { argb: v >= 0 ? XL.darkGreen : XL.red } };
+      if (cols[i].pl && typeof n === 'number') cell.font = { color: { argb: n >= 0 ? XL.darkGreen : XL.red } };
+      else if (cols[i].inp && !isF(v) && typeof v === 'number') cell.font = { color: { argb: XL_INPUT } };
     });
   });
   let r = startRow + 1 + rows.length;
   if (total) {
     const row = ws.getRow(r);
     total.forEach((v, i) => {
-      const cell = row.getCell(i + 1); cell.value = v === null ? '' : (typeof v === 'string' ? t(v) : v);
-      if (cols[i].f && typeof v === 'number') cell.numFmt = cols[i].f;
-      cell.font = { bold: true, color: cols[i].pl && typeof v === 'number' ? { argb: v >= 0 ? XL.darkGreen : XL.red } : undefined };
+      const cell = row.getCell(i + 1);
+      const n = v === null ? (cell.value = '', null) : typeof v === 'string' ? (cell.value = t(v), v) : xlSet(cell, v, cols[i].f);
+      cell.font = { bold: true, color: cols[i].pl && typeof n === 'number' ? { argb: n >= 0 ? XL.darkGreen : XL.red } : undefined };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.greenLight } };
       cell.border = { top: { style: 'medium', color: { argb: XL.green } }, bottom: { style: 'medium', color: { argb: XL.green } } };
-      cell.alignment = { horizontal: typeof v === 'number' ? 'right' : 'left' };
+      cell.alignment = { horizontal: typeof n === 'number' || isF(v) ? 'right' : 'left' };
     });
     r++;
   }
@@ -1987,28 +2007,55 @@ async function buildWorkbook() {
   /* Buy Plan */
   const b = xlSheet(wb, t('Buy Plan'), `${t('Buy Plan')} · ${tk}`);
   let r = xlInfo(b, 4, 'Current position', [
-    ['Ticker', tk], ['Average price', L.A, XL.dec2], ['Volume (shares)', L.S0, XL.int], ['Lots', L.S0 / 100, XL.int],
-    ['Close price', L.close, XL.dec2], ['Cash available', L.cash, XL.int], ['Buy fee', L.bf, XL.pct],
+    ['Ticker', tk], ['Average price', L.A, XL.dec2, true], ['Volume (shares)', L.S0, XL.int, true], ['Lots', F(`${'$D$7'}/100`, L.S0 / 100), XL.int],
+    ['Close price', L.close, XL.dec2, true], ['Cash available', L.cash, XL.int, true], ['Buy fee', L.bf, XL.pct, true], ['Sell fee', L.sf, XL.pct, true],
     ['Buy fee in average', t(L.feeInAvg ? 'Yes' : 'No')]]);
+  const BR = b.refs;
+  // the 'Lots' line above was written before its reference existed; point it at the volume cell
+  b.getCell(BR['Lots'].replace(/\$/g, '')).value = { formula: `${BR['Volume (shares)']}/100`, result: L.S0 / 100 };
   const bcols = [
-    { h: '#', w: 5 }, { h: 'Buy price', w: 11, f: XL.dec2 }, { h: 'Size by', w: 13 }, { h: 'Input', w: 14 },
-    { h: 'Allocated cash', w: 16, f: XL.int }, { h: 'Lots', w: 9, f: XL.int }, { h: 'Shares', w: 12, f: XL.int },
+    { h: '#', w: 17 }, { h: 'Buy price', w: 11, f: XL.dec2, inp: true }, { h: 'Size by', w: 13 }, { h: 'Input', w: 14, inp: true },
+    { h: 'Allocated cash', w: 16, f: XL.int }, { h: 'Lots', w: 14, f: XL.int, inp: true }, { h: 'Shares', w: 12, f: XL.int },
     { h: 'Gross value', w: 16, f: XL.int }, { h: 'Buy fee', w: 12, f: XL.int }, { h: 'Cash used', w: 16, f: XL.int },
     { h: 'Unused allocation', w: 15, f: XL.int }, { h: 'Total lots after', w: 13, f: XL.int }, { h: 'Avg price after', w: 14, f: XL.dec2 }, { h: 'Note', w: 30 }];
   const B = L.B;
-  const brows = B.act.map(x => [x.i + 1, x.p, modeTxt('buy', x), inputTxt(x), x.alloc, x.lots, x.shs, x.gross, x.fee, x.cashUsed, x.left, x.cumLots, x.avgAfter, x.note || '']);
-  const startB = r;
-  r = xlTable(b, r, bcols, brows, B.act.length ? ['Total', null, null, null, null, B.addSh / 100, B.addSh, B.gross, B.fees, B.used, null, B.totSh / 100, B.newAvg, null] : null);
+  const b0 = r + 1, b1 = r + B.act.length;              // first/last body row of the buy table
+  const brows = B.act.map((x, i) => {
+    const R = b0 + i;
+    // allocated cash: % of cash → cash × %, Rp → the amount, lots/leftover → what the lots cost
+    const alloc = x.mode === 'pct' ? F(`${BR['Cash available']}*D${R}`, x.alloc) : x.mode === 'amt' ? F(`D${R}`, x.alloc) : x.alloc;
+    const costCum = L.feeInAvg ? `SUM(J$${b0}:J${R})` : `SUM(H$${b0}:H${R})`;
+    return [x.i + 1, x.p, modeTxt('buy', x), inputTxt(x), alloc, x.lots,
+      F(`F${R}*100`, x.shs), F(`B${R}*G${R}`, x.gross), F(`H${R}*${BR['Buy fee']}`, x.fee), F(`H${R}+I${R}`, x.cashUsed),
+      isFinite(x.alloc) && x.mode !== 'lots' && !isLeft(x.mode) ? F(`E${R}-J${R}`, x.left) : x.left,
+      F(`${BR['Volume (shares)']}/100+SUM(F$${b0}:F${R})`, x.cumLots),
+      F(`(${BR['Average price']}*${BR['Volume (shares)']}+${costCum})/(${BR['Volume (shares)']}+SUM(G$${b0}:G${R}))`, x.avgAfter), x.note || ''];
+  });
+  r = xlTable(b, r, bcols, brows, B.act.length ? ['Total', null, null, null, null,
+    F(`SUM(F${b0}:F${b1})`, B.addSh / 100), F(`SUM(G${b0}:G${b1})`, B.addSh), F(`SUM(H${b0}:H${b1})`, B.gross), F(`SUM(I${b0}:I${b1})`, B.fees), F(`SUM(J${b0}:J${b1})`, B.used),
+    null, F(`L${b1}`, B.totSh / 100), F(`M${b1}`, B.newAvg), null] : null);
+  const bTot = b1 + 1;
   // per-row formats for the Input column (% vs number)
-  B.act.forEach((x, i) => { b.getCell(startB + 1 + i, 4).numFmt = x.mode === 'pct' ? XL.pct : XL.int; });
+  B.act.forEach((x, i) => { b.getCell(b0 + i, 4).numFmt = x.mode === 'pct' ? XL.pct : XL.int; });
   bcols.forEach((c, i) => b.getColumn(i + 1).width = c.w);
   if (B.act.length) {
-    const be = B.newAvg / (1 - L.sf);
-    xlInfo(b, r, 'Result', [
-      ['New average price', B.newAvg, XL.dec2], ['Change vs current average', B.newAvg / L.A - 1, XL.pct],
-      ['Total position (lots)', B.totSh / 100, XL.int], ['Total cash used (incl. fee)', B.used, XL.int],
-      ['Cash left after buys', B.cashAfter, XL.plInt], ['Break-even sell price (net of fee)', be, XL.dec2],
-      ['P/L at close after buys', isFinite(L.close) ? B.totSh * L.close * (1 - L.sf) - B.cost : NaN, XL.plInt]]);
+    r = xlInfo(b, r, 'Result', [
+      ['New average price', F(`M${bTot}`, B.newAvg), XL.dec2], ['Change vs current average', F(`M${bTot}/${BR['Average price']}-1`, B.newAvg / L.A - 1), XL.pct],
+      ['Total position (lots)', F(`L${bTot}`, B.totSh / 100), XL.int], ['Total cash used (incl. fee)', F(`J${bTot}`, B.used), XL.int],
+      ['Cash left after buys', F(`${BR['Cash available']}-J${bTot}`, B.cashAfter), XL.plInt],
+      ['Break-even sell price (net of fee)', F(`M${bTot}/(1-${BR['Sell fee']})`, B.newAvg / (1 - L.sf)), XL.dec2],
+      ['P/L at close after buys', isFinite(L.close) ? F(`L${bTot}*100*${BR['Close price']}*(1-${BR['Sell fee']})-M${bTot}*L${bTot}*100`, B.totSh * L.close * (1 - L.sf) - B.cost) : NaN, XL.plInt]]);
+    if (L.BACC) {
+      const hc = b.getCell(r, 1); hc.value = t('Per account'); hc.font = { bold: true, size: 11, color: { argb: XL.darkGreen } };
+      const acols = [{ h: 'Account', w: 5 }, { h: 'Average price', w: 11, f: XL.dec2, inp: true }, { h: 'Held', w: 13, f: XL.int, inp: true }, { h: 'Share', w: 14, f: XL.pct },
+        { h: 'Lots', w: 16, f: XL.int, inp: true }, { h: 'Gross value', w: 9, f: XL.int, inp: true }, { h: 'Buy fee', w: 12, f: XL.pct, inp: true },
+        { h: 'Cash used', w: 16, f: XL.int }, { h: 'Avg price after', w: 16, f: XL.dec2 }];
+      const a0 = r + 2, a1 = r + 1 + L.BACC.rows.length;
+      const arows = L.BACC.rows.map((x, i) => { const R = a0 + i, gross = x.tr.reduce((t2, y) => t2 + y.p * y.lots * 100, 0);
+        return [x.name, x.avg, x.held, F(`C${R}/SUM(C$${a0}:C$${a1})`, x.share), x.lots, gross, x.bf,
+          F(`F${R}*(1+G${R})`, x.cash), F(`(B${R}*C${R}*100+F${R}${L.feeInAvg ? `*(1+G${R})` : ''})/((C${R}+E${R})*100)`, x.avgAfter)]; });
+      r = xlTable(b, r + 1, acols, arows, ['Total', null, F(`SUM(C${a0}:C${a1})`, L.BACC.tot.held), null, F(`SUM(E${a0}:E${a1})`, L.BACC.tot.lots), null, null, F(`SUM(H${a0}:H${a1})`, L.BACC.tot.cash), null]);
+    }
   } else b.getCell(r, 1).value = t('No buy tranches planned.');
   b.views = [{ state: 'frozen', ySplit: 2, showGridLines: false }];
 
@@ -2017,31 +2064,44 @@ async function buildWorkbook() {
   const SP = L.SP;
   r = xlInfo(s, 4, 'Position to sell from', [
     ['Ticker', tk], ['Based on', t(L.after ? 'Position after planned buys' : 'Current position')],
-    ['Average price', L.baseAvg, XL.dec2], ['Lots', SP.baseLots, XL.int], ['Close price', L.close, XL.dec2],
-    ['Cash before sells', L.baseCash, XL.int], ['Sell fee', L.sf, XL.pct]]);
+    ['Average price', L.baseAvg, XL.dec2, true], ['Lots', SP.baseLots, XL.int, true], ['Close price', L.close, XL.dec2, true],
+    ['Cash before sells', L.baseCash, XL.int, true], ['Sell fee', L.sf, XL.pct, true]]);
+  const SR = s.refs;
   const scols = [
-    { h: '#', w: 5 }, { h: 'Sell price', w: 11, f: XL.dec2 }, { h: 'Size by', w: 13 }, { h: 'Input', w: 14 },
-    { h: 'Lots', w: 9, f: XL.int }, { h: 'Shares', w: 12, f: XL.int }, { h: 'Gross proceeds', w: 16, f: XL.int },
+    { h: '#', w: 17 }, { h: 'Sell price', w: 11, f: XL.dec2, inp: true }, { h: 'Size by', w: 13 }, { h: 'Input', w: 14, inp: true },
+    { h: 'Lots', w: 9, f: XL.int, inp: true }, { h: 'Shares', w: 12, f: XL.int }, { h: 'Gross proceeds', w: 16, f: XL.int },
     { h: 'Sell fee', w: 12, f: XL.int }, { h: 'Net proceeds', w: 16, f: XL.int }, { h: 'Cost basis', w: 16, f: XL.int },
     { h: 'Realized P/L', w: 15, f: XL.plInt, pl: true }, { h: 'Return', w: 10, f: XL.pct, pl: true }, { h: 'Lots remaining', w: 13, f: XL.int }, { h: 'Note', w: 30 }];
-  const srows = SP.act.map(x => [x.i + 1, x.p, modeTxt('sell', x), inputTxt(x), x.lots, x.shs, x.gross, x.fee, x.net, x.costBasis, x.pl, x.ret, x.remLots, x.note || '']);
-  const startS = r;
-  const costSold = SP.act.reduce((t, x) => t + x.costBasis, 0);
-  r = xlTable(s, r, scols, srows, SP.act.length ? ['Total', null, null, null, SP.soldLots, SP.soldLots * 100, SP.gross, SP.fees, SP.net, costSold, SP.pl, costSold ? SP.pl / costSold : NaN, SP.remLots, null] : null);
-  SP.act.forEach((x, i) => { s.getCell(startS + 1 + i, 4).numFmt = x.mode === 'pct' ? XL.pct : XL.int; });
+  const s0 = r + 1, s1 = r + SP.act.length;
+  const srows = SP.act.map((x, i) => { const R = s0 + i;
+    return [x.i + 1, x.p, modeTxt('sell', x), inputTxt(x), x.lots, F(`E${R}*100`, x.shs), F(`B${R}*F${R}`, x.gross), F(`G${R}*${SR['Sell fee']}`, x.fee),
+      F(`G${R}-H${R}`, x.net), F(`F${R}*${SR['Average price']}`, x.costBasis), F(`I${R}-J${R}`, x.pl), F(`IF(J${R}=0,"",K${R}/J${R})`, x.ret),
+      F(`${SR['Lots']}-SUM(E$${s0}:E${R})`, x.remLots), x.note || '']; });
+  const costSold = SP.act.reduce((t2, x) => t2 + x.costBasis, 0);
+  r = xlTable(s, r, scols, srows, SP.act.length ? ['Total', null, null, null, F(`SUM(E${s0}:E${s1})`, SP.soldLots), F(`SUM(F${s0}:F${s1})`, SP.soldLots * 100),
+    F(`SUM(G${s0}:G${s1})`, SP.gross), F(`SUM(H${s0}:H${s1})`, SP.fees), F(`SUM(I${s0}:I${s1})`, SP.net), F(`SUM(J${s0}:J${s1})`, costSold), F(`SUM(K${s0}:K${s1})`, SP.pl),
+    F(`IF(J${s1 + 1}=0,"",K${s1 + 1}/J${s1 + 1})`, costSold ? SP.pl / costSold : NaN), F(`M${s1}`, SP.remLots), null] : null);
+  const sTot = s1 + 1;
+  SP.act.forEach((x, i) => { s.getCell(s0 + i, 4).numFmt = x.mode === 'pct' ? XL.pct : XL.int; });
   scols.forEach((c, i) => s.getColumn(i + 1).width = c.w);
   if (SP.act.length) {
     r = xlInfo(s, r, 'Result', [
-      ['Lots sold', SP.soldLots, XL.int], ['Net proceeds (after fee)', SP.net, XL.int], ['Realized P/L', SP.pl, XL.plInt],
-      ['Remaining position (lots)', SP.remLots, XL.int],
-      ['Remaining value at close', isFinite(L.close) ? SP.remLots * 100 * L.close : NaN, XL.int],
-      ['Cash after sells', SP.cashKnown ? SP.cashAfter : NaN, XL.int]]);
+      ['Lots sold', F(`E${sTot}`, SP.soldLots), XL.int], ['Net proceeds (after fee)', F(`I${sTot}`, SP.net), XL.int], ['Realized P/L', F(`K${sTot}`, SP.pl), XL.plInt],
+      ['Remaining position (lots)', F(`M${sTot}`, SP.remLots), XL.int],
+      ['Remaining value at close', isFinite(L.close) ? F(`M${sTot}*100*${SR['Close price']}`, SP.remLots * 100 * L.close) : NaN, XL.int],
+      ['Cash after sells', SP.cashKnown ? F(`${SR['Cash before sells']}+I${sTot}`, SP.cashAfter) : NaN, XL.int]]);
     if (L.ACC) {
       const hc = s.getCell(r, 1); hc.value = t('Per account'); hc.font = { bold: true, size: 11, color: { argb: XL.darkGreen } };
-      const acols = [{ h: 'Account', w: 5 }, { h: 'Owner', w: 11 }, { h: 'Average price', w: 13, f: XL.dec2 }, { h: 'Held', w: 14, f: XL.int },
-        { h: 'Lots', w: 16, f: XL.int }, { h: '% sold', w: 9, f: XL.pct }, { h: 'Net proceeds', w: 12, f: XL.int }, { h: 'Realized P/L', w: 16, f: XL.plInt, pl: true }, { h: 'Lots remaining', w: 12, f: XL.int }];
-      xlTable(s, r + 1, acols, L.ACC.rows.map(x => [x.name, x.owner, x.avg, x.held, x.lots, x.pct, x.net, x.pl, x.rem]),
-        ['Total', null, null, L.ACC.tot.held, L.ACC.tot.lots, L.ACC.tot.held ? L.ACC.tot.lots / L.ACC.tot.held : 0, L.ACC.tot.net, L.ACC.tot.pl, L.ACC.tot.rem]);
+      const acols = [{ h: 'Account', w: 5 }, { h: 'Owner', w: 11 }, { h: 'Average price', w: 13, f: XL.dec2, inp: true }, { h: 'Held', w: 14, f: XL.int, inp: true },
+        { h: 'Lots', w: 16, f: XL.int, inp: true }, { h: '% sold', w: 9, f: XL.pct }, { h: 'Gross proceeds', w: 12, f: XL.int, inp: true }, { h: 'Sell fee', w: 16, f: XL.pct, inp: true },
+        { h: 'Net proceeds', w: 12, f: XL.int }, { h: 'Realized P/L', w: 12, f: XL.plInt, pl: true }, { h: 'Lots remaining', w: 13, f: XL.int }];
+      const a0 = r + 2, a1 = r + 1 + L.ACC.rows.length;
+      const arows = L.ACC.rows.map((x, i) => { const R = a0 + i, gross = x.tr.reduce((t2, y) => t2 + y.p * y.lots * 100, 0);
+        return [x.name, x.owner, x.avg, x.held, x.lots, F(`IF(D${R}=0,0,E${R}/D${R})`, x.pct), gross, x.fee,
+          F(`G${R}*(1-H${R})`, x.net), F(`I${R}-C${R}*E${R}*100`, x.pl), F(`D${R}-E${R}`, x.rem)]; });
+      xlTable(s, r + 1, acols, arows, ['Total', null, null, F(`SUM(D${a0}:D${a1})`, L.ACC.tot.held), F(`SUM(E${a0}:E${a1})`, L.ACC.tot.lots),
+        F(`IF(D${a1 + 1}=0,0,E${a1 + 1}/D${a1 + 1})`, L.ACC.tot.held ? L.ACC.tot.lots / L.ACC.tot.held : 0), F(`SUM(G${a0}:G${a1})`, null),
+        null, F(`SUM(I${a0}:I${a1})`, L.ACC.tot.net), F(`SUM(J${a0}:J${a1})`, L.ACC.tot.pl), F(`SUM(K${a0}:K${a1})`, L.ACC.tot.rem)]);
     }
   } else s.getCell(r, 1).value = t('No sell tranches planned.');
   s.views = [{ state: 'frozen', ySplit: 2, showGridLines: false }];
