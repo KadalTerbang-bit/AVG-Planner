@@ -415,6 +415,8 @@ const I18N = {
     "Fees for <b>{a}</b>.": "Biaya untuk <b>{a}</b>.",
     "Blue numbers are inputs; black numbers are formulas.": "Angka biru adalah input; angka hitam adalah rumus.",
     "Fee": "Biaya",
+    "linked to Σ All accounts": "terhubung ke Σ Semua akun",
+    "own plan": "rencana sendiri",
     'Leftover (lots)': 'Sisa (lot)', 'Leftover (net proceeds)': 'Sisa (hasil bersih)', 'Leftover (profit)': 'Sisa (keuntungan)',
     'Leftover to target net proceeds': 'Sisa hingga target hasil bersih', 'Leftover to target profit': 'Sisa hingga target keuntungan',
     'Target net proceeds (Rp)': 'Target hasil bersih (Rp)', 'Target profit (Rp)': 'Target keuntungan (Rp)', 'optional': 'opsional',

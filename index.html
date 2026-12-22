@@ -1995,17 +1995,13 @@ $('obApply').onclick = () => {
   const sec = $(plan === 'buy' ? 'buys' : 'sells'); if (sec && sec.scrollIntoView) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
 };
 
-async function buildWorkbook() {
-  const L = LAST;
-  if (!L || !(L.A > 0) || !(L.S0 >= 0)) throw new Error(t('Fill in the current position first.'));
-  const ExcelJS = await loadExcel();
-  const wb = new ExcelJS.Workbook(); wb.creator = 'Average Price Planner'; wb.created = new Date();
+// Buy Plan + Sell Plan sheets for one holding's computed plan (L has the same shape as LAST)
+function addPlanSheets(wb, L, names, title) {
   const tk = L.tk || 'STOCK';
   const modeTxt = (side, r) => modeLabel(side, r.mode);
   const inputTxt = r => isLeft(r.mode) ? t('auto') : r.mode === 'pct' ? r.input / 100 : r.input;
-
   /* Buy Plan */
-  const b = xlSheet(wb, t('Buy Plan'), `${t('Buy Plan')} · ${tk}`);
+  const b = xlSheet(wb, names.buy, `${t('Buy Plan')} · ${title}`);
   let r = xlInfo(b, 4, 'Current position', [
     ['Ticker', tk], ['Average price', L.A, XL.dec2, true], ['Volume (shares)', L.S0, XL.int, true], ['Lots', F(`${'$D$7'}/100`, L.S0 / 100), XL.int],
     ['Close price', L.close, XL.dec2, true], ['Cash available', L.cash, XL.int, true], ['Buy fee', L.bf, XL.pct, true], ['Sell fee', L.sf, XL.pct, true],
@@ -2060,7 +2056,7 @@ async function buildWorkbook() {
   b.views = [{ state: 'frozen', ySplit: 2, showGridLines: false }];
 
   /* Sell Plan */
-  const s = xlSheet(wb, t('Sell Plan'), `${t('Sell Plan')} · ${tk}`);
+  const s = xlSheet(wb, names.sell, `${t('Sell Plan')} · ${title}`);
   const SP = L.SP;
   r = xlInfo(s, 4, 'Position to sell from', [
     ['Ticker', tk], ['Based on', t(L.after ? 'Position after planned buys' : 'Current position')],
@@ -2105,6 +2101,39 @@ async function buildWorkbook() {
     }
   } else s.getCell(r, 1).value = t('No sell tranches planned.');
   s.views = [{ state: 'frozen', ySplit: 2, showGridLines: false }];
+
+}
+
+async function buildWorkbook() {
+  const L = LAST;
+  if (!L || !(L.A > 0) || !(L.S0 >= 0)) throw new Error(t('Fill in the current position first.'));
+  const ExcelJS = await loadExcel();
+  const wb = new ExcelJS.Workbook(); wb.creator = 'Average Price Planner'; wb.created = new Date();
+  const tk = L.tk || 'STOCK';
+
+  const selH = S.holdings[S.sel];
+  addPlanSheets(wb, L, { buy: t('Buy Plan'), sell: t('Sell Plan') }, selH && selH.combined ? `${tk} · Σ ${t('All accounts ({n})', { n: selH.accounts })}` : selH && selH.section ? `${tk} · ${selH.section}` : tk);
+  // Σ All accounts: add every account's own buy and sell plan (its linked share, or its own plan)
+  if (selH && selH.combined) {
+    const used = new Set(wb.worksheets.map(w => w.name.toLowerCase()));
+    const sheetName = (pre, acct) => {
+      let n = `${pre} - ${acct}`.replace(/[\[\]:*?\/\\]/g, ' ').slice(0, 31).trim(), k = 2;
+      while (used.has(n.toLowerCase())) n = `${n.slice(0, 28)} ${k++}`;
+      used.add(n.toLowerCase()); return n;
+    };
+    accountsOf(selH).forEach(h => {
+      const stored = S.plans && S.plans[planKey(h)];
+      const linked = !(stored && stored.linked === false);
+      const plan = linked ? derivedPlan(selH, h) : stored;
+      const R = planFor(plan, h);
+      const A = isFinite(h.preciseAvg) && S.precise ? h.preciseAvg : h.avg, cash = num($('cash'));
+      const AL = { tk, A, S0: h.volume, close: h.close, cash, bf: R.bf, sf: R.sf, feeInAvg: S.feeInAvg, B: R.B, SP: R.SP, after: R.after,
+                   baseSh: R.after ? R.B.totSh : h.volume, baseAvg: R.after ? R.B.newAvg : A, baseCash: R.after ? R.B.cashAfter : cash, ACC: null, BACC: null };
+      const acct = h.section || h.ticker;
+      addPlanSheets(wb, AL, { buy: sheetName(t('Buy'), acct), sell: sheetName(t('Sell'), acct) },
+        `${tk} · ${acct}` + (linked ? ' · ' + t('linked to Σ All accounts') : ' · ' + t('own plan')));
+    });
+  }
 
   // hidden sheet: exact plan as JSON so the app can re-open this file
   const hid = wb.addWorksheet(PLAN_SHEET); hid.state = 'veryHidden';
