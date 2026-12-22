@@ -284,6 +284,9 @@
           <option value="pyramid">Pyramid (more at better prices)</option>
           <option value="smart">Smart (reach the target within the maximum lots)</option></select>
           <div class="hint" id="smSplitHint" data-dyn style="margin-top:4px"></div></div>
+        <div style="display:flex;align-items:flex-end"><label class="row" style="gap:8px;align-items:center;margin:0 0 12px;cursor:pointer"><input type="checkbox" id="smFillAll" style="width:auto"> <span>Fill every tranche</span></label></div>
+        <div><label>Minimum lots per tranche</label><input id="smMinLots" type="number" inputmode="numeric" min="0" step="1" placeholder="1"></div>
+        <div class="full hint" id="smMinHint" data-dyn style="margin-top:-4px"></div>
       </div>
       <div id="smTickHint" data-dyn class="hint" style="margin-top:8px"></div>
       <div id="smOut" data-dyn style="margin-top:6px"></div>
@@ -1118,6 +1121,28 @@ function smartCalc() {
 
   let maxLots = Infinity;
   if (side === 'sell' && LAST) maxLots = Math.floor((LAST.after ? LAST.B.totSh : LAST.S0) / 100);
+  // "Fill every tranche" / minimum lots: every tranche first gets the minimum, then the split
+  // spreads the rest of the target over the ladder as usual
+  const minIn = Math.floor(parseFloat(sm.minLots));
+  let minLots = sm.fillAll ? Math.max(1, minIn > 0 ? minIn : 1) : 0;
+  const unitAll = side === 'buy' ? (p => p * 100 * (1 + bf)) : needsPos ? (p => p * 100 * (1 - sf) - avg * 100) : (p => p * 100 * (1 - sf));
+  const lotRoom = Math.min(isFinite(maxLots) ? maxLots : Infinity, isFinite(cap) ? cap : Infinity);
+  $('smMinHint').textContent = '';
+  if (minLots > 0 && minLots * prices.length > lotRoom) {
+    const fit = Math.floor(lotRoom / prices.length);
+    warn.push(t('A minimum of {m} lot × {n} tranches = {x} lot is more than the {l} lot allowed, so the minimum is lowered to {f} lot.', { m: nf(minLots), n: prices.length, x: nf(minLots * prices.length), l: nf(lotRoom), f: nf(fit) }));
+    minLots = fit;
+  }
+  const floorLots = minLots * prices.length, floorValue = minLots ? prices.reduce((sum, p) => sum + unitAll(p) * minLots, 0) : 0;
+  const fullTarget = target, fullCap = cap, fullMax = maxLots;
+  if (minLots > 0) {
+    $('smMinHint').innerHTML = t('Each tranche gets at least <b>{m} lot</b> ({x} lot in total), then the split spreads the rest.', { m: nf(minLots), x: nf(floorLots) });
+    if (side === 'buy' && floorValue > target + 0.5) warn.push(t('The minimum lots alone need {x}, more than the cash target {t}.', { x: nf(floorValue), t: nf(target) }));
+    if (needsPos && prices.some(p => unitAll(p) <= 0)) warn.push(t('Tranches at or below break-even ({b}) still get the minimum lots, at a loss.', { b: nf(snapTick(avg / (1 - sf) + 1e-9, 1)) }));
+    target = Math.max(0, target - floorValue);
+    if (isFinite(cap)) cap = cap - floorLots;
+    if (isFinite(maxLots)) maxLots = maxLots - floorLots;
+  }
   let A;
   const capOn = isFinite(cap) && cap >= 0;
   const split = sm.split === 'smart' && side === 'buy' ? 'equal' : sm.split;
@@ -1133,9 +1158,9 @@ function smartCalc() {
       smartRes = smartSellSplit(prices, unit, target, limit, !!sm.closest);
       A = { lots: smartRes.lots, total: smartRes.total };
       if (needsPos && prices.some(p => unit(p) <= 0)) warn.push(t("Tranches at or below break-even ({b}) can't add profit, so they get 0 lot.", { b: nf(snapTick(avg / (1 - sf) + 1e-9, 1)) }));
-      if (!smartRes.reached) warn.push(t('At these prices the target needs about {n} lot (even tilted toward the top), but the maximum is {l} lot. The plan sells {l} lot; raise the prices or the maximum to reach the target.', { n: nf(smartRes.needTilt), l: nf(limit) }));
+      if (!smartRes.reached) warn.push(t('At these prices the target needs about {n} lot (even tilted toward the top), but the maximum is {l} lot. The plan sells {l} lot; raise the prices or the maximum to reach the target.', { n: nf(smartRes.needTilt + floorLots), l: nf(limit + floorLots) }));
       $('smSplitHint').innerHTML = sm.closest ? t('Smart: as close to the target as possible (lots concentrated at the highest prices).') : !smartRes.reached ? t('Smart: steepest tilt toward the higher prices (the target does not fit).') : smartRes.even ? t('Smart: equal lots per tranche already reach the target.')
-        : t('Smart: lots tilted toward the higher prices so the target fits within <b>{l} lot</b>.', { l: nf(limit) });
+        : t('Smart: lots tilted toward the higher prices so the target fits within <b>{l} lot</b>.', { l: nf(limit + floorLots) });
     }
   } else if (needsPos) {
     // profit per lot = net sale value − cost at average price; only prices above break-even add profit
@@ -1154,6 +1179,7 @@ function smartCalc() {
   }
   // the lot limit wins: if the target needs more lots, spread the maximum over the tranches instead
   let capHit = false;
+  if (minLots > 0 && !(target > 0)) A = { lots: prices.map(() => 0), total: 0 };   // the minimums already reach the target
   if (!smartRes && capOn && A.lots.reduce((a, b) => a + b, 0) > cap) {
     capHit = true;
     for (let i = warn.length - 1; i >= 0; i--) if (/\(\S+ lot\)/.test(warn[i]) && !/IDX|BEI/.test(warn[i])) warn.splice(i, 1);
@@ -1163,6 +1189,12 @@ function smartCalc() {
     eligible.forEach((i, j) => { A.lots[i] = spread[j]; });
   }
 
+  if (minLots > 0) {
+    A = { lots: A.lots.map(l => l + minLots), total: (A.total || 0) + floorValue };
+    target = fullTarget; cap = fullCap; maxLots = fullMax;
+    const zeroMsgs = [t('Some tranches got 0 lot: the target is too small for this many tranches.'), t("Tranches at or below break-even ({b}) can't add profit, so they get 0 lot.", { b: nf(snapTick(avg / (1 - sf) + 1e-9, 1)) })];
+    for (let i = warn.length - 1; i >= 0; i--) if (zeroMsgs.includes(warn[i])) warn.splice(i, 1);
+  }
   if (capHit) {
     warn.push(t('The maximum of {c} lot is reached before the target, so the plan uses {c} lot and falls short of the target.', { c: nf(cap) }));
   } else if (side === 'buy') {
@@ -1252,6 +1284,9 @@ function bindSmart() {
       S.smart[map[id]] = $(id).value; S.smart.closest = false; smartCalc(); save();
     });
   }
+  $('smFillAll').checked = !!S.smart.fillAll; $('smMinLots').value = S.smart.minLots || '';
+  $('smFillAll').onchange = () => { S.smart.fillAll = $('smFillAll').checked; S.smart.closest = false; smartCalc(); save(); };
+  $('smMinLots').oninput = () => { S.smart.minLots = $('smMinLots').value; if (parseFloat($('smMinLots').value) > 0 && !S.smart.fillAll) { S.smart.fillAll = true; $('smFillAll').checked = true; } S.smart.closest = false; smartCalc(); save(); };
   $('smClose').onclick = () => { const c = num($('close')); if (isFinite(c)) { S.smart.price = String(c); $('smPrice').value = c; smartCalc(); save(); } };
   $('smApply').onclick = () => {
     if (!SMART) return;
@@ -2090,7 +2125,7 @@ function cleanPlan(p) {
     sellBase: p.sellBase === 'after' ? 'after' : 'current',
     smart: p.smart ? { side: sm.side === 'sell' ? 'sell' : 'buy', target: numStr(sm.target), targetMode: sm.targetMode === 'pct' ? 'pct' : 'amt', max: numStr(sm.max), maxMode: sm.maxMode === 'lots' ? 'lots' : 'pct', sellGoal: ['net', 'profit', 'profitPct'].includes(sm.sellGoal) ? sm.sellGoal : 'net',
                        anchor: sm.anchor === 'end' ? 'end' : 'start', price: numStr(sm.price), n: numStr(sm.n) || '5', ticks: numStr(sm.ticks) || '2',
-                       split: ['equal', 'lots', 'pyramid', 'smart'].includes(sm.split) ? sm.split : 'equal' } : null
+                       split: ['equal', 'lots', 'pyramid', 'smart'].includes(sm.split) ? sm.split : 'equal', fillAll: sm.fillAll === true, minLots: numStr(sm.minLots) } : null
   };
 }
 
@@ -2111,7 +2146,7 @@ function applyPlan(raw) {
   S.sellBase = p.sellBase === 'after' ? 'after' : 'current'; $('sellBase').value = S.sellBase;
   S.sellTargets = p.sellTargets; $('sellTgtNet').value = p.sellTargets ? p.sellTargets.net : ''; $('sellTgtProfit').value = p.sellTargets ? p.sellTargets.profit : '';
   ['buy', 'sell'].forEach(side => { const m = p[side + 'Max']; S[side + 'Max'] = m; $(side + 'Max').value = m ? m.v : ''; $(side + 'MaxMode').value = m ? m.mode : 'pct'; });
-  if (p.smart) { S.smart = Object.assign({}, DEFAULT.smart, p.smart); for (const [id, k] of Object.entries({ smSide: 'side', smMax: 'max', smMaxMode: 'maxMode', smTarget: 'target', smTargetMode: 'targetMode', smSellGoal: 'sellGoal', smAnchor: 'anchor', smPrice: 'price', smN: 'n', smTicks: 'ticks', smSplit: 'split' })) $(id).value = S.smart[k]; }
+  if (p.smart) { S.smart = Object.assign({}, DEFAULT.smart, p.smart); $('smFillAll').checked = !!S.smart.fillAll; $('smMinLots').value = S.smart.minLots || ''; for (const [id, k] of Object.entries({ smSide: 'side', smMax: 'max', smMaxMode: 'maxMode', smTarget: 'target', smTargetMode: 'targetMode', smSellGoal: 'sellGoal', smAnchor: 'anchor', smPrice: 'price', smN: 'n', smTicks: 'ticks', smSplit: 'split' })) $(id).value = S.smart[k]; }
   renderHoldings(); renderBuys(); renderSells(); recalc();
 }
 
