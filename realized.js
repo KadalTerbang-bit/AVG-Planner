@@ -280,6 +280,7 @@
     document.getElementById('realView').style.display = real ? '' : 'none';
     document.querySelectorAll('#tabs .tab').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     try { localStorage.setItem('avgTab', tab); } catch (e) {}
+    if (typeof updateHoldBar === 'function') updateHoldBar();
     if (real) { flash = ''; render(); }
   }
   document.querySelectorAll('#tabs .tab').forEach(b => b.onclick = () => showTab(b.dataset.tab));

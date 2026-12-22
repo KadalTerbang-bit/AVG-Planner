@@ -404,6 +404,7 @@ const I18N = {
     "Unlinked because the plan was changed here.": "Terputus karena rencananya diubah di sini.",
     "lots shared out by each account's share of the total lots": "lot dibagi sesuai porsi tiap akun dari total lot",
     "Share": "Porsi",
+    'Previous': 'Sebelumnya', 'Next': 'Berikutnya', 'Switch holding': 'Ganti saham',
     'Leftover (lots)': 'Sisa (lot)', 'Leftover (net proceeds)': 'Sisa (hasil bersih)', 'Leftover (profit)': 'Sisa (keuntungan)',
     'Leftover to target net proceeds': 'Sisa hingga target hasil bersih', 'Leftover to target profit': 'Sisa hingga target keuntungan',
     'Target net proceeds (Rp)': 'Target hasil bersih (Rp)', 'Target profit (Rp)': 'Target keuntungan (Rp)', 'optional': 'opsional',

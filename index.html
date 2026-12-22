@@ -137,6 +137,17 @@
   #themeModal .card{max-width:640px;margin:0 auto}
   #obModal{display:none;position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);overflow:auto;padding:16px}
   #obModal .card{max-width:560px;margin:0 auto}
+  #holdBar{position:fixed;left:0;right:0;top:0;z-index:40;display:none;padding:6px 10px;
+    background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+  #holdBar.show{display:block}
+  #holdBar .hb-in{max-width:952px;margin:0 auto;display:flex;gap:6px;align-items:center}
+  #holdBar .hb-list{flex:1;min-width:0;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;scroll-behavior:smooth}
+  #holdBar .hb-list::-webkit-scrollbar{display:none}
+  .hb-chip{flex:none;background:var(--card);border:1px solid var(--line);color:var(--text);border-radius:99px;padding:6px 12px;font-size:13px;font-weight:600;line-height:1.2;text-align:left}
+  .hb-chip small{display:block;font-weight:400;font-size:11px;color:var(--muted)}
+  .hb-chip.sel{background:var(--accentSoft);border-color:var(--accent);color:var(--accent)}
+  .hb-chip.sel small{color:var(--accent)}
+  .hb-nav{flex:none;padding:6px 10px;border-radius:99px;background:var(--card2);border:1px solid var(--line);color:var(--text)}
   .linkbox{border-left:3px solid var(--accent);background:var(--accentSoft);padding:8px 10px;border-radius:8px;font-size:13px;margin:0 0 10px}
   .linkbox.off{border-left-color:var(--muted);background:var(--card2)}
   .tabs{display:flex;gap:6px;margin:0 0 12px}
@@ -192,6 +203,7 @@
     <div class="hdr-r"><div style="display:flex;gap:6px"><button class="btn small" id="themeBtn" title="Appearance" style="padding:4px 10px">🎨</button><select id="langSel" aria-label="Language"><option value="en">EN</option><option value="id">ID</option></select></div><span id="offline" data-dyn>Preparing offline…</span></div>
   </header>
 
+  <div id="holdBar" aria-label="Switch holding"><div class="hb-in" id="holdBarIn" data-dyn></div></div>
   <nav class="tabs" id="tabs">
     <button class="tab on" data-tab="plan">🧮 Planner</button>
     <button class="tab" data-tab="real">✅ Realized <span class="tabn" id="realCount" data-dyn></span></button>
@@ -721,6 +733,33 @@ function renderHoldings() {
       ${h.tickerMissing && (h.verified || h.repaired) ? `<span class="badge warn">${t('enter ticker')}</span>` : h.manual ? `<span class="badge ok">${t('manual')}</span>` : h.verified ? `<span class="badge ok">${t('✓ checked')}</span>` : h.repaired ? `<span class="badge ok" title="${t('A misread number was rebuilt from the other columns')}">${t('↻ rebuilt')}</span>` : `<span class="badge warn">${t('⚠ verify')}</span>`}
     </div>`).join('');
   box.querySelectorAll('.holding').forEach(el => el.onclick = () => selectHolding(+el.dataset.i));
+  renderHoldBar();
+}
+
+/* Sticky holding switcher: appears at the top once the holdings card scrolls away, so another
+   account or stock can be picked from anywhere on the page. */
+function renderHoldBar() {
+  const bar = $('holdBarIn'); if (!bar) return;
+  const hs = S.holdings, multiTk = new Set(hs.map(h => h.ticker)).size > 1;
+  if (hs.length < 2) { bar.innerHTML = ''; updateHoldBar(); return; }
+  const label = h => h.combined ? 'Σ ' + t('All accounts ({n})', { n: h.accounts }) : (h.section || (h.nameKey ? t(h.nameKey) : h.name) || h.ticker);
+  bar.innerHTML = `<button class="hb-nav" data-hb="-1" title="${esc(t('Previous'))}">‹</button><div class="hb-list">` +
+    hs.map((h, i) => `<button class="hb-chip ${i === S.sel ? 'sel' : ''}" data-hi="${i}">${multiTk || h.combined ? esc(h.ticker) + ' · ' : ''}${esc(label(h))}<small>${nf(h.volume / 100)} lot · ${t('Avg')} ${nf(h.avg, 2)}</small></button>`).join('') +
+    `</div><button class="hb-nav" data-hb="1" title="${esc(t('Next'))}">›</button>`;
+  const pick = i => { const y = scrollY; selectHolding(i); scrollTo(0, y); };
+  bar.querySelectorAll('[data-hi]').forEach(b => b.onclick = () => pick(+b.dataset.hi));
+  bar.querySelectorAll('[data-hb]').forEach(b => b.onclick = () => { if (!hs.length) return; pick((Math.max(0, S.sel) + +b.dataset.hb + hs.length) % hs.length); });
+  const sel = bar.querySelector('.hb-chip.sel'), list = bar.querySelector('.hb-list');
+  if (sel && list) requestAnimationFrame(() => list.scrollLeft = Math.max(0, sel.offsetLeft - list.offsetLeft - (list.clientWidth - sel.offsetWidth) / 2));
+  updateHoldBar();
+}
+let holdCardVisible = true;
+function updateHoldBar() {
+  const show = !holdCardVisible && S.holdings.length > 1 && $('planView').style.display !== 'none';
+  $('holdBar').classList.toggle('show', show);
+}
+if ('IntersectionObserver' in window) {
+  new IntersectionObserver(es => { holdCardVisible = es[0].isIntersecting; updateHoldBar(); }, { threshold: 0 }).observe($('holdings').closest('section'));
 }
 
 function selectHolding(i) {
