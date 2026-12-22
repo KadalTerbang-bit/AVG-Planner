@@ -77,20 +77,20 @@
           cum += r.lots;
           const target = splitExact(cum, held);
           target.forEach((v, i) => { const l = v - got[i]; got[i] = v;
-            if (l > 0) out.push({ side: 'buy', acct: accs[i].section || '', owner: accs[i].owner || '', price: r.p, plan: l,
+            if (l > 0) out.push({ side: 'buy', acct: accs[i].section || '', owner: accs[i].owner || '', price: r.p, plan: l, fee: feeOf(accs[i]).buy / 100,
               avg: isFinite(accs[i].preciseAvg) ? accs[i].preciseAvg : accs[i].avg, held: accs[i].volume }); });
         });
       } else L.B.act.forEach(r => out.push({ side: 'buy', acct: single, owner: singleOwner, price: r.p, plan: r.lots, avg: L.A, held: L.S0 }));
     }
     if (what !== 'buy' && L.SP && L.SP.act.length) {
-      if (L.ACC) L.ACC.rows.forEach(a => (a.tr || []).forEach(x => out.push({ side: 'sell', acct: a.name, owner: a.owner, price: x.p, plan: x.lots, avg: a.avg })));
+      if (L.ACC) L.ACC.rows.forEach(a => (a.tr || []).forEach(x => out.push({ side: 'sell', acct: a.name, owner: a.owner, price: x.p, plan: x.lots, avg: a.avg, fee: a.fee })));
       else L.SP.act.forEach(r => out.push({ side: 'sell', acct: single, owner: singleOwner, price: r.p, plan: r.lots, avg: L.baseAvg }));
     }
     const rows = out.filter(o => o.plan > 0);
     if (!rows.length) return msg(t(what === 'buy' ? 'The buy plan has no tranches with lots yet.' : what === 'sell' ? 'The sell plan has no tranches with lots yet.' : 'The plan has no tranches with lots yet.'), true);
     let added = 0, updated = 0;
     rows.forEach(o => {
-      const it = clean(Object.assign({ id: newId(), date, ticker: tk, lots: 0, fee: o.side === 'buy' ? L.bf : L.sf, feeInAvg: L.feeInAvg }, o));
+      const it = clean(Object.assign({ id: newId(), date, ticker: tk, lots: 0, fee: o.side === 'buy' ? L.bf : L.sf, feeInAvg: L.feeInAvg }, o, { fee: isFinite(o.fee) ? o.fee : o.side === 'buy' ? L.bf : L.sf }));
       const ex = R.items.find(x => x.ticker === it.ticker && x.acct === it.acct && x.side === it.side && x.price === it.price);
       if (ex) {
         ex.plan = it.plan; ex.date = date;

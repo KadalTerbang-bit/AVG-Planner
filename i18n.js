@@ -411,6 +411,8 @@ const I18N = {
     "Each tranche gets at least <b>{m} lot</b> ({x} lot in total), then the split spreads the rest.": "Setiap tahap mendapat minimal <b>{m} lot</b> (total {x} lot), lalu sisanya dibagi sesuai pembagian.",
     "The minimum lots alone need {x}, more than the cash target {t}.": "Lot minimum saja membutuhkan {x}, lebih dari target kas {t}.",
     "Tranches at or below break-even ({b}) still get the minimum lots, at a loss.": "Tahap di bawah/sama dengan harga impas ({b}) tetap mendapat lot minimum, dengan rugi.",
+    "Σ All accounts uses each account's own fees for the per-account numbers; the totals use the lot-weighted average shown here.": "Σ Semua akun memakai biaya masing-masing akun untuk angka per akun; totalnya memakai rata-rata tertimbang lot yang ditampilkan di sini.",
+    "Fees for <b>{a}</b>.": "Biaya untuk <b>{a}</b>.",
     'Leftover (lots)': 'Sisa (lot)', 'Leftover (net proceeds)': 'Sisa (hasil bersih)', 'Leftover (profit)': 'Sisa (keuntungan)',
     'Leftover to target net proceeds': 'Sisa hingga target hasil bersih', 'Leftover to target profit': 'Sisa hingga target keuntungan',
     'Target net proceeds (Rp)': 'Target hasil bersih (Rp)', 'Target profit (Rp)': 'Target keuntungan (Rp)', 'optional': 'opsional',

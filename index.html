@@ -148,6 +148,10 @@
   .hb-chip.sel{background:var(--accentSoft);border-color:var(--accent);color:var(--accent)}
   .hb-chip.sel small{color:var(--accent)}
   .hb-nav{flex:none;padding:6px 10px;border-radius:99px;background:var(--card2);border:1px solid var(--line);color:var(--text)}
+  .feet{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
+  .feet th,.feet td{padding:4px 4px;border-bottom:1px solid var(--line);text-align:left}
+  .feet input{padding:5px 7px;width:100%;min-width:60px;text-align:right}
+  .feet tr.cur td{color:var(--accent)}
   .linkbox{border-left:3px solid var(--accent);background:var(--accentSoft);padding:8px 10px;border-radius:8px;font-size:13px;margin:0 0 10px}
   .linkbox.off{border-left-color:var(--muted);background:var(--card2)}
   .tabs{display:flex;gap:6px;margin:0 0 12px}
@@ -255,6 +259,8 @@
         <div><label>Buy fee %</label><input id="bfee" type="number" inputmode="decimal" step="0.01"></div>
         <div><label>Sell fee %</label><input id="sfee" type="number" inputmode="decimal" step="0.01"></div>
       </div>
+      <div class="hint" id="feeOwner" data-dyn style="margin-top:4px"></div>
+      <div id="feeTable" data-dyn></div>
       <label class="toggle"><input id="feeInAvg" type="checkbox"><span>Include buy fee in average price</span></label>
       <div class="callout" id="checkWarn">⚠ The numbers for this row didn't pass the cross-check (Avg × Volume ≠ Stock Value). Compare them with the screenshot before relying on the result.</div>
     </section>
@@ -773,9 +779,62 @@ function selectHolding(i) {
     $('avg').value = isFinite(h.avg) ? h.avg : ''; $('shares').value = isFinite(h.volume) ? h.volume : '';
     if (isFinite(h.close)) $('tprice').value = h.close;   // reverse calc defaults to this stock's close
   }
+  loadFeesFor(h);
   loadPlanFor(h);
   renderHoldings(); renderBuys(); renderSells(); recalc();
 }
+
+/* ---------- fees per account ---------- */
+// Each broker account has its own buy/sell fee. Holdings without an account share the default fees.
+// Σ All accounts uses each account's own fee for its per-account numbers, and a lot-weighted
+// average fee for the combined totals.
+const feeKey = h => !h ? '_default' : h.combined ? 'Σ' : h.section ? 'a:' + h.section.trim().toLowerCase() : '_default';
+function feeOf(h) {
+  S.acctFees = S.acctFees || {};
+  if (h && h.combined) {
+    const accs = accountsOf(h), tot = accs.reduce((a, x) => a + (x.volume || 0), 0);
+    if (!tot) return feeOf(null);
+    return accs.reduce((o, x) => { const f = feeOf(x); return { buy: o.buy + f.buy * x.volume / tot, sell: o.sell + f.sell * x.volume / tot }; }, { buy: 0, sell: 0 });
+  }
+  const f = S.acctFees[feeKey(h)] || S.acctFees._default || { buy: DEFAULT.bfee, sell: DEFAULT.sfee };
+  return { buy: isFinite(f.buy) ? f.buy : DEFAULT.bfee, sell: isFinite(f.sell) ? f.sell : DEFAULT.sfee };
+}
+function loadFeesFor(h) {
+  const key = feeKey(h), f = feeOf(h), comb = key === 'Σ';
+  if (!comb && !S.acctFees[key]) S.acctFees[key] = { buy: f.buy, sell: f.sell };
+  S.feeOwner = key;
+  $('bfee').value = Math.round(f.buy * 10000) / 10000; $('sfee').value = Math.round(f.sell * 10000) / 10000;
+  $('bfee').disabled = $('sfee').disabled = comb;
+  S.bfee = f.buy; S.sfee = f.sell;
+}
+const feeAccounts = () => { const seen = new Map(); S.holdings.forEach(h => { if (!h.combined && h.section && !seen.has(feeKey(h))) seen.set(feeKey(h), h); }); return [...seen.values()]; };
+function renderFees() {
+  const h = S.holdings[S.sel], accs = feeAccounts();
+  $('feeOwner').innerHTML = h && h.combined ? t('Σ All accounts uses each account\'s own fees for the per-account numbers; the totals use the lot-weighted average shown here.')
+    : h && h.section && accs.length ? t('Fees for <b>{a}</b>.', { a: esc(h.section) }) : '';
+  if (accs.length < 2) { $('feeTable').innerHTML = ''; return; }
+  const fmt = v => Math.round(v * 10000) / 10000;
+  // don't rebuild while the user is typing in the table (it would lose focus)
+  if ($('feeTable').contains(document.activeElement)) {
+    $('feeTable').querySelectorAll('tr[data-row]').forEach(tr => tr.classList.toggle('cur', tr.dataset.row === S.feeOwner));
+    return;
+  }
+  $('feeTable').innerHTML = `<table class="feet"><thead><tr><th>${t('Account')}</th><th>${t('Buy fee %')}</th><th>${t('Sell fee %')}</th></tr></thead><tbody>` +
+    accs.map(a => { const k = feeKey(a), f = feeOf(a); return `<tr data-row="${esc(k)}" class="${k === S.feeOwner ? 'cur' : ''}"><td>${esc(a.section)}</td>
+      <td><input type="number" inputmode="decimal" step="0.01" data-fk="${esc(k)}" data-fs="buy" value="${fmt(f.buy)}"></td>
+      <td><input type="number" inputmode="decimal" step="0.01" data-fk="${esc(k)}" data-fs="sell" value="${fmt(f.sell)}"></td></tr>`; }).join('') + `</tbody></table>`;
+  $('feeTable').querySelectorAll('[data-fk]').forEach(el => el.oninput = () => {
+    const k = el.dataset.fk, v = parseFloat(el.value); if (!(v >= 0)) return;
+    S.acctFees[k] = Object.assign(feeOf(feeAccounts().find(a => feeKey(a) === k)), S.acctFees[k] || {}, { [el.dataset.fs]: v });
+    const cur = S.holdings[S.sel];
+    if (k === S.feeOwner || (cur && cur.combined)) { const f = feeOf(cur); $('bfee').value = fmt(f.buy); $('sfee').value = fmt(f.sell); }
+    recalc(true);
+  });
+}
+['bfee', 'sfee'].forEach(id => $(id).addEventListener('input', () => {
+  const v = parseFloat($(id).value);
+  if (S.feeOwner && S.feeOwner !== 'Σ' && v >= 0) { S.acctFees = S.acctFees || {}; S.acctFees[S.feeOwner] = Object.assign({}, feeOf(S.holdings[S.sel]), S.acctFees[S.feeOwner] || {}, { [id === 'bfee' ? 'buy' : 'sell']: v }); }
+}));
 
 /* ---------- one plan per holding; accounts linked to the Σ All accounts plan ---------- */
 // Every holding keeps its own buy/sell plan. An account that is part of a Σ All accounts line
@@ -815,7 +874,7 @@ const maxFrom = (m, posLots) => { const v = parseFloat(m && m.v); if (!(v > 0)) 
 function planFor(p, h) {
   p = Object.assign(blankPlan(), p || {});
   const A = isFinite(h.preciseAvg) && S.precise ? h.preciseAvg : h.avg, S0 = h.volume || 0, cash = num($('cash'));
-  const bf = (isFinite(S.bfee) ? S.bfee : 0) / 100, sf = (isFinite(S.sfee) ? S.sfee : 0) / 100;
+  const fh = feeOf(h), bf = fh.buy / 100, sf = fh.sell / 100;
   const keep = [S.buys, S.sells];
   S.buys = clonePlanList(p.buys); S.sells = clonePlanList(p.sells);
   try {
@@ -842,13 +901,13 @@ function buyByAccount(B, comb, bf, feeInAvg) {
   const accs = accountsOf(comb);
   if (accs.length < 2) return null;
   const held = accs.map(a => Math.floor(a.volume / 100)), got = held.map(() => 0);
-  const rows = accs.map(a => ({ name: a.section || a.ticker, owner: a.owner || '', h: a, avg: isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: Math.floor(a.volume / 100), vol: a.volume, lots: 0, cash: 0, costAdd: 0, tr: [] }));
+  const rows = accs.map(a => ({ name: a.section || a.ticker, owner: a.owner || '', h: a, avg: isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: Math.floor(a.volume / 100), vol: a.volume, lots: 0, cash: 0, costAdd: 0, tr: [], bf: feeOf(a).buy / 100 }));
   let cum = 0;
   for (const tr of B.act) {
     cum += tr.lots;
     splitExact(cum, held).forEach((v, i) => {
       const l = v - got[i]; got[i] = v; if (l <= 0) return;
-      const gross = tr.p * l * 100, fee = gross * bf;
+      const gross = tr.p * l * 100, fee = gross * rows[i].bf;
       rows[i].lots += l; rows[i].cash += gross + fee; rows[i].costAdd += feeInAvg ? gross + fee : gross; rows[i].tr.push({ p: tr.p, lots: l });
     });
   }
@@ -1449,7 +1508,7 @@ function sellByAccount(SP, combined, sf, addLots, avgs) {
   const accs = S.holdings.filter(h => !h.combined && h.ticker === combined.ticker && (h.sectionNo || 0) > 0 && h.volume > 0);
   if (accs.length < 2) return null;
   const held = accs.map((a, i) => Math.floor(a.volume / 100) + (addLots ? addLots[i] || 0 : 0));
-  const left = held.slice(), rows = accs.map((a, i) => ({ name: a.section || a.ticker, owner: a.owner || '', avg: avgs && isFinite(avgs[i]) ? avgs[i] : isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: held[i], lots: 0, net: 0, cost: 0, tr: [] }));
+  const left = held.slice(), rows = accs.map((a, i) => ({ name: a.section || a.ticker, owner: a.owner || '', avg: avgs && isFinite(avgs[i]) ? avgs[i] : isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: held[i], lots: 0, net: 0, cost: 0, tr: [], fee: feeOf(a).sell / 100 }));
   // every tranche (lots, %, Rp or leftover) is split on the running combined total, so a ladder
   // rounds per account exactly like one big order and no account goes above the overall share
   let cumLots = 0;
@@ -1460,7 +1519,7 @@ function sellByAccount(SP, combined, sf, addLots, avgs) {
     const per = held.map((h, i) => { const want = Math.max(0, target[i] - sold[i]); sold[i] += want; return want; });
     per.forEach((l, i) => {
       l = Math.min(l, left[i]); left[i] -= l;
-      const shs = l * 100, net = tr.p * shs * (1 - sf);
+      const shs = l * 100, net = tr.p * shs * (1 - rows[i].fee);
       rows[i].lots += l; rows[i].net += net; rows[i].cost += rows[i].avg * shs;
       if (l > 0) rows[i].tr.push({ p: tr.p, lots: l });
     });
@@ -1679,6 +1738,7 @@ function recalc() {
   $('sellResult').innerHTML = so;
 
   LAST = { tk, A, S0, close, cash, bf, sf, feeInAvg: S.feeInAvg, B, SP, after, baseSh, baseAvg, baseCash, ACC, BACC };
+  renderFees();
   if (S.planKey && !S.linked) { S.plans = S.plans || {}; S.plans[S.planKey] = Object.assign(grabPlan(), { linked: false }); }
   renderLinkInfo();
   if (typeof smartCalc === 'function' && S.smart) smartCalc();
@@ -2140,6 +2200,8 @@ function applyPlan(raw) {
   $('close').value = fin(pos.close); $('cash').value = fin(pos.cash);
   if (isFinite(f.buy)) $('bfee').value = Math.round(f.buy * 10000) / 10000;
   if (isFinite(f.sell)) $('sfee').value = Math.round(f.sell * 10000) / 10000;
+  S.feeOwner = '_default'; $('bfee').disabled = $('sfee').disabled = false;
+  S.acctFees = S.acctFees || {}; S.acctFees._default = { buy: parseFloat($('bfee').value), sell: parseFloat($('sfee').value) };
   if (typeof f.feeInAvg === 'boolean') $('feeInAvg').checked = f.feeInAvg;
   S.buys = (p.buys && p.buys.length ? p.buys : [{ price: '', mode: 'lots', value: '' }]).map(t => ({ price: String(t.price ?? ''), mode: t.mode || 'lots', value: String(t.value ?? '') }));
   S.sells = (p.sells && p.sells.length ? p.sells : [{ price: '', mode: 'pct', value: '' }]).map(t => ({ price: String(t.price ?? ''), mode: t.mode || 'pct', value: String(t.value ?? '') }));
@@ -2181,6 +2243,9 @@ if (S.sellTargets) { $('sellTgtNet').value = S.sellTargets.net || ''; $('sellTgt
 ['buy', 'sell'].forEach(side => { const m = S[side + 'Max']; if (m) { $(side + 'Max').value = m.v || ''; $(side + 'MaxMode').value = m.mode === 'lots' ? 'lots' : 'pct'; } });
 S.smart = Object.assign({}, DEFAULT.smart, S.smart || {});
 S.plans = S.plans || {};
+S.acctFees = S.acctFees || {};
+if (!S.acctFees._default) S.acctFees._default = { buy: isFinite(S.bfee) ? S.bfee : DEFAULT.bfee, sell: isFinite(S.sfee) ? S.sfee : DEFAULT.sfee };
+loadFeesFor(S.holdings[S.sel]);
 if (S.planKey === undefined) S.planKey = planKey(S.holdings[S.sel]);
 if (S.linked) { const h = S.holdings[S.sel]; if (parentCombined(h)) { S.planKey = null; loadPlanFor(h); } else S.linked = false; }
 bindSmart();
