@@ -75,7 +75,7 @@
         let cum = 0;
         L.B.act.forEach(r => {
           cum += r.lots;
-          const target = splitByHoldings(cum, held);
+          const target = splitExact(cum, held);
           target.forEach((v, i) => { const l = v - got[i]; got[i] = v;
             if (l > 0) out.push({ side: 'buy', acct: accs[i].section || '', owner: accs[i].owner || '', price: r.p, plan: l,
               avg: isFinite(accs[i].preciseAvg) ? accs[i].preciseAvg : accs[i].avg, held: accs[i].volume }); });

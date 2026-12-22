@@ -34,6 +34,7 @@
   #offline{font-size:11px;padding:4px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
   #offline.ok{color:var(--accent);border-color:color-mix(in srgb, var(--accent) 45%, var(--line))}
   .grid{display:grid;gap:var(--gap)}
+  .grid>*{min-width:0}
   @media(min-width:860px){.grid{grid-template-columns:1fr 1fr}.span2{grid-column:1/-1}}
   .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:var(--pad)}
   .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin:0 0 10px;font-weight:600}
@@ -136,6 +137,8 @@
   #themeModal .card{max-width:640px;margin:0 auto}
   #obModal{display:none;position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);overflow:auto;padding:16px}
   #obModal .card{max-width:560px;margin:0 auto}
+  .linkbox{border-left:3px solid var(--accent);background:var(--accentSoft);padding:8px 10px;border-radius:8px;font-size:13px;margin:0 0 10px}
+  .linkbox.off{border-left-color:var(--muted);background:var(--card2)}
   .tabs{display:flex;gap:6px;margin:0 0 12px}
   .tab{flex:1;background:var(--card);border:1px solid var(--line);color:var(--muted);padding:10px;border-radius:var(--radius)}
   .tab.on{background:var(--accentSoft);color:var(--accent);border-color:var(--accent)}
@@ -289,6 +292,7 @@
           <select id="buyMaxMode" style="width:150px"><option value="pct">% of position</option><option value="lots">Lots</option></select></div>
           <div class="hint" id="buyMaxHint" data-dyn style="margin-top:4px"></div></div>
       </div>
+      <div id="buyLink" data-dyn></div>
       <div id="buys" data-dyn></div>
       <div class="row">
         <button class="btn small" id="addBuy">+ Add tranche</button>
@@ -325,6 +329,7 @@
         <div><label>Target profit (Rp)</label><input id="sellTgtProfit" type="number" inputmode="decimal" step="any" placeholder="optional"></div>
         <div class="full hint" id="sellTgtHint" data-dyn></div>
       </div>
+      <div id="sellLink" data-dyn></div>
       <div id="sells" data-dyn></div>
       <div class="row">
         <button class="btn small" id="addSell">+ Add tranche</button>
@@ -719,13 +724,160 @@ function renderHoldings() {
 }
 
 function selectHolding(i) {
+  stashPlan();
   S.sel = i; const h = S.holdings[i];
   if (h) {
     $('tk').value = h.ticker; $('close').value = isFinite(h.close) ? h.close : '';
     $('avg').value = isFinite(h.avg) ? h.avg : ''; $('shares').value = isFinite(h.volume) ? h.volume : '';
     if (isFinite(h.close)) $('tprice').value = h.close;   // reverse calc defaults to this stock's close
   }
-  renderHoldings(); recalc();
+  loadPlanFor(h);
+  renderHoldings(); renderBuys(); renderSells(); recalc();
+}
+
+/* ---------- one plan per holding; accounts linked to the Σ All accounts plan ---------- */
+// Every holding keeps its own buy/sell plan. An account that is part of a Σ All accounts line
+// follows that line's plan: each tranche's lots are shared out by the account's share of the
+// total lots (e.g. 3.681 of 11.347 lot → 32,4 %), until the user unlinks it.
+const planKey = h => h ? (h.ticker || '?') + '|' + (h.combined ? 'Σ' : (h.section || h.name || '')) : null;
+const blankPlan = () => ({ buys: [{ price: '', mode: 'lots', value: '' }], sells: [{ price: '', mode: 'pct', value: '' }], buyMax: null, sellMax: null, sellTargets: null, sellBase: 'current' });
+const clonePlanList = l => (l || []).map(x => ({ price: String(x.price ?? ''), mode: x.mode, value: String(x.value ?? '') }));
+function grabPlan() {
+  return { buys: clonePlanList(S.buys), sells: clonePlanList(S.sells), buyMax: S.buyMax || null, sellMax: S.sellMax || null,
+           sellTargets: S.sellTargets || null, sellBase: S.sellBase || 'current' };
+}
+function putPlan(p) {
+  p = Object.assign(blankPlan(), p || {});
+  S.buys = p.buys && p.buys.length ? clonePlanList(p.buys) : blankPlan().buys;
+  S.sells = p.sells && p.sells.length ? clonePlanList(p.sells) : blankPlan().sells;
+  S.buyMax = p.buyMax; S.sellMax = p.sellMax; S.sellTargets = p.sellTargets; S.sellBase = p.sellBase === 'after' ? 'after' : 'current';
+  ['buy', 'sell'].forEach(side => { const m = S[side + 'Max']; $(side + 'Max').value = m ? m.v || '' : ''; $(side + 'MaxMode').value = m && m.mode === 'lots' ? 'lots' : 'pct'; });
+  $('sellTgtNet').value = S.sellTargets ? S.sellTargets.net || '' : ''; $('sellTgtProfit').value = S.sellTargets ? S.sellTargets.profit || '' : '';
+  $('sellBase').value = S.sellBase;
+}
+const planSig = () => JSON.stringify([S.buys, S.sells]);
+function stashPlan() {
+  if (!S.planKey) return;
+  S.plans = S.plans || {};
+  if (S.linked) S.plans[S.planKey] = { linked: true };
+  else S.plans[S.planKey] = Object.assign(grabPlan(), { linked: false });
+}
+// the Σ All accounts line an account belongs to (null when there is none)
+function parentCombined(h) {
+  if (!h || h.combined || !((h.sectionNo || 0) > 0)) return null;
+  return S.holdings.find(x => x.combined && x.ticker === h.ticker) || null;
+}
+const accountsOf = comb => S.holdings.filter(h => !h.combined && h.ticker === comb.ticker && (h.sectionNo || 0) > 0 && h.volume > 0);
+const maxFrom = (m, posLots) => { const v = parseFloat(m && m.v); if (!(v > 0)) return NaN; return m.mode === 'lots' ? Math.floor(v) : (posLots > 0 ? Math.floor(posLots * v / 100 + 1e-9) : NaN); };
+// run the planner on a stored plan without showing it (used to work out the Σ plan from an account)
+function planFor(p, h) {
+  p = Object.assign(blankPlan(), p || {});
+  const A = isFinite(h.preciseAvg) && S.precise ? h.preciseAvg : h.avg, S0 = h.volume || 0, cash = num($('cash'));
+  const bf = (isFinite(S.bfee) ? S.bfee : 0) / 100, sf = (isFinite(S.sfee) ? S.sfee : 0) / 100;
+  const keep = [S.buys, S.sells];
+  S.buys = clonePlanList(p.buys); S.sells = clonePlanList(p.sells);
+  try {
+    const B = planBuys(A > 0 ? A : 0, S0, cash, bf, S.feeInAvg, maxFrom(p.buyMax, S0 / 100));
+    const after = p.sellBase === 'after' && B.act.length && A > 0;
+    const baseSh = after ? B.totSh : S0, baseAvg = after ? B.newAvg : A, baseCash = after ? B.cashAfter : cash;
+    const tg = p.sellTargets || {};
+    const SP = planSells(baseSh, baseAvg > 0 ? baseAvg : 0, baseCash, sf, maxFrom(p.sellMax, Math.floor(baseSh / 100)), { net: parseFloat(tg.net), profit: parseFloat(tg.profit) });
+    return { B, SP, after, bf, sf };
+  } finally { S.buys = keep[0]; S.sells = keep[1]; }
+}
+// Largest-remainder split of whole lots by holding size; always adds up to the total
+function splitExact(total, held) {
+  const sum = held.reduce((a, b) => a + b, 0);
+  if (!(sum > 0) || !(total > 0)) return held.map(() => 0);
+  const exact = held.map(h => total * h / sum), out = exact.map(Math.floor);
+  let left = total - out.reduce((a, b) => a + b, 0);
+  exact.map((x, i) => i).sort((a, b) => (exact[b] - out[b]) - (exact[a] - out[a]) || held[b] - held[a]).forEach(i => { if (left > 0) { out[i]++; left--; } });
+  return out;
+}
+// Buys of the Σ line shared out by each account's share of the total lots (cumulative, so a
+// ladder rounds per account exactly like one big order)
+function buyByAccount(B, comb, bf, feeInAvg) {
+  const accs = accountsOf(comb);
+  if (accs.length < 2) return null;
+  const held = accs.map(a => Math.floor(a.volume / 100)), got = held.map(() => 0);
+  const rows = accs.map(a => ({ name: a.section || a.ticker, owner: a.owner || '', h: a, avg: isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: Math.floor(a.volume / 100), vol: a.volume, lots: 0, cash: 0, costAdd: 0, tr: [] }));
+  let cum = 0;
+  for (const tr of B.act) {
+    cum += tr.lots;
+    splitExact(cum, held).forEach((v, i) => {
+      const l = v - got[i]; got[i] = v; if (l <= 0) return;
+      const gross = tr.p * l * 100, fee = gross * bf;
+      rows[i].lots += l; rows[i].cash += gross + fee; rows[i].costAdd += feeInAvg ? gross + fee : gross; rows[i].tr.push({ p: tr.p, lots: l });
+    });
+  }
+  rows.forEach(x => { x.avgAfter = (x.avg * x.vol + x.costAdd) / (x.vol + x.lots * 100); x.share = x.held / held.reduce((a, b) => a + b, 0); });
+  const tot = rows.reduce((o, x) => ({ held: o.held + x.held, lots: o.lots + x.lots, cash: o.cash + x.cash }), { held: 0, lots: 0, cash: 0 });
+  return { rows, tot };
+}
+// The plan an account gets from its Σ line
+function derivedPlan(comb, h) {
+  const cp = S.plans && S.plans[planKey(comb)] && S.plans[planKey(comb)].buys ? S.plans[planKey(comb)] : blankPlan();
+  const R = planFor(cp, comb);
+  const BA = buyByAccount(R.B, comb, R.bf, S.feeInAvg);
+  const addLots = BA && R.after ? BA.rows.map(x => x.lots) : null;
+  const SA = sellByAccount(R.SP, comb, R.sf, addLots);
+  const idx = accountsOf(comb).indexOf(h);
+  const toList = rows => idx >= 0 && rows ? rows[idx].tr.map(x => ({ price: String(x.p), mode: 'lots', value: String(x.lots) })) : [];
+  return { buys: toList(BA && BA.rows), sells: toList(SA && SA.rows), buyMax: null, sellMax: null, sellTargets: null, sellBase: cp.sellBase === 'after' ? 'after' : 'current' };
+}
+function loadPlanFor(h) {
+  S.plans = S.plans || {};
+  const key = planKey(h), stored = key ? S.plans[key] : null, comb = parentCombined(h);
+  if (comb && !(stored && stored.linked === false)) {
+    putPlan(derivedPlan(comb, h)); S.linked = true; S.linkSig = planSig();
+  } else {
+    S.linked = false; putPlan(stored && stored.buys ? stored : blankPlan());
+  }
+  S.planKey = key;
+}
+function unlinkPlan(msg) {
+  if (!S.linked) return;
+  S.linked = false; S.linkNote = msg || '';
+  stashPlan(); renderBuys(); renderSells(); recalc();
+}
+function relinkPlan() {
+  const h = S.holdings[S.sel];
+  if (!parentCombined(h)) return;
+  if (!confirm(t('Link this account to Σ All accounts again? Its own plan is replaced by its share of the Σ plan.'))) return;
+  S.plans[S.planKey] = { linked: true }; S.planKey = null;
+  loadPlanFor(h); S.linkNote = ''; renderBuys(); renderSells(); recalc();
+}
+function renderLinkInfo() {
+  const h = S.holdings[S.sel], comb = parentCombined(h);
+  let html = '';
+  if (h && h.combined) {
+    const accs = accountsOf(h), tot = accs.reduce((a, x) => a + Math.floor(x.volume / 100), 0);
+    if (accs.length >= 2) {
+      const own = accs.filter(a => S.plans && S.plans[planKey(a)] && S.plans[planKey(a)].linked === false);
+      html = `<div class="linkbox">🔗 ${t('Each account follows this plan by its share of the total lots:')} ` +
+        accs.map(a => `<b>${esc(a.section || a.ticker)}</b> ${nf(Math.floor(a.volume / 100) / tot * 100, 1)}%`).join(' · ') +
+        (own.length ? `<br><span class="warnc">${esc(t('Not linked (own plan): {x}', { x: own.map(a => a.section || a.ticker).join(', ') }))}</span>` : '') + `</div>`;
+    }
+  } else if (comb) {
+    const accs = accountsOf(comb), tot = accs.reduce((a, x) => a + Math.floor(x.volume / 100), 0), mine = Math.floor(h.volume / 100);
+    html = S.linked
+      ? `<div class="linkbox">🔗 ${t('Linked to <b>Σ All accounts</b>: this account holds {p}% of the total lots ({a} of {b} lot), so it gets that share of every tranche. Change the plan on Σ All accounts.', { p: nf(mine / tot * 100, 1), a: nf(mine), b: nf(tot) })}
+          <div class="row" style="margin-top:6px"><button class="btn small ghost" data-unlink>✂ ${t('Unlink and plan this account on its own')}</button></div></div>`
+      : `<div class="linkbox off">${S.linkNote ? esc(S.linkNote) + ' ' : ''}${t('This account has its own plan and does not follow Σ All accounts.')}
+          <div class="row" style="margin-top:6px"><button class="btn small ghost" data-relink>🔗 ${t('Link to Σ All accounts again')}</button></div></div>`;
+  }
+  ['buyLink', 'sellLink'].forEach(id => {
+    const el = $(id); el.innerHTML = html;
+    el.querySelectorAll('[data-unlink]').forEach(b => b.onclick = () => unlinkPlan(''));
+    el.querySelectorAll('[data-relink]').forEach(b => b.onclick = relinkPlan);
+  });
+  // linked accounts take sizes from Σ: lock the inputs that only make sense on their own plan
+  const lock = !!S.linked;
+  ['buyMax', 'buyMaxMode', 'sellMax', 'sellMaxMode', 'sellTgtNet', 'sellTgtProfit', 'sellBase'].forEach(id => $(id).disabled = lock);
+  [['buys', S.buys], ['sells', S.sells]].forEach(([id, list]) => {
+    $(id).querySelectorAll('[data-i]').forEach(el => el.disabled = lock);
+    $(id).querySelectorAll('[data-del]').forEach(el => { el.disabled = lock || list.length === 1; el.style.opacity = el.disabled ? '.35' : ''; });
+  });
 }
 
 $('manualBtn').onclick = () => {
@@ -1219,11 +1371,11 @@ function splitByHoldings(total, held) {
 // The combined line covers several accounts: apply the same sell plan to each account.
 // % tranches use each account's own lots (40% → 40% of every account); lot / Rp tranches are
 // shared out in proportion to holdings. P/L uses each account's own average price.
-function sellByAccount(SP, combined, sf) {
+function sellByAccount(SP, combined, sf, addLots, avgs) {
   const accs = S.holdings.filter(h => !h.combined && h.ticker === combined.ticker && (h.sectionNo || 0) > 0 && h.volume > 0);
   if (accs.length < 2) return null;
-  const held = accs.map(a => Math.floor(a.volume / 100));
-  const left = held.slice(), rows = accs.map(a => ({ name: a.section || a.ticker, owner: a.owner || '', avg: isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: Math.floor(a.volume / 100), lots: 0, net: 0, cost: 0, tr: [] }));
+  const held = accs.map((a, i) => Math.floor(a.volume / 100) + (addLots ? addLots[i] || 0 : 0));
+  const left = held.slice(), rows = accs.map((a, i) => ({ name: a.section || a.ticker, owner: a.owner || '', avg: avgs && isFinite(avgs[i]) ? avgs[i] : isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: held[i], lots: 0, net: 0, cost: 0, tr: [] }));
   // every tranche (lots, %, Rp or leftover) is split on the running combined total, so a ladder
   // rounds per account exactly like one big order and no account goes above the overall share
   let cumLots = 0;
@@ -1313,6 +1465,7 @@ function planSells(baseSh, avg, cash, sf, maxLots, targets) {
 let LAST = null;   // latest computed plans, used by the Excel export
 
 function recalc() {
+  if (S.linked && planSig() !== S.linkSig) { S.linked = false; S.linkNote = t('Unlinked because the plan was changed here.'); stashPlan(); }
   S.bfee = parseFloat($('bfee').value); S.sfee = parseFloat($('sfee').value);
   S.feeInAvg = $('feeInAvg').checked; S.precise = $('precise').checked;
 
@@ -1375,6 +1528,16 @@ function recalc() {
       </tbody></table></div>
       <div class="hint" style="margin-top:10px">${t(S.feeInAvg ? 'Average uses price + buy fee for the new shares. Your broker may show its average differently, so compare it with one real trade.' : 'Average uses price only (fee excluded) for the new shares. Your broker may show its average differently, so compare it with one real trade.')}</div>`;
   }
+  const selB = S.holdings[S.sel];
+  let BACC = null;
+  if (selB && selB.combined && B.act.length && (BACC = buyByAccount(B, selB, bf, S.feeInAvg))) {
+    out += `<div class="hint" style="margin-top:14px"><b>${t('Per account')}</b> · ${t('lots shared out by each account\'s share of the total lots')}</div>
+      <div class="tscroll"><table><thead><tr><th>${t('Account')}</th><th>${t('Share')}</th><th>${t('Buy')}</th><th>${t('Cash used')}</th><th>${t('Avg after')}</th></tr></thead><tbody>
+        ${BACC.rows.map(x => `<tr><td>${esc(x.name)}</td><td>${nf(x.share * 100, 1)}%</td><td><b>${nf(x.lots)}</b></td><td>${nf(x.cash)}</td><td>${nf(x.avgAfter, 2)}</td></tr>`).join('')}
+        <tr class="tot"><td>Σ</td><td>100%</td><td>${nf(BACC.tot.lots)}</td><td>${nf(BACC.tot.cash)}</td><td></td></tr>
+      </tbody></table></div>` +
+      (BACC.tot.lots !== B.addSh / 100 ? `<div class="hint" style="margin-top:6px">${t('Rounding each account to whole lots gives {a} lot in total, vs {b} lot for the combined line. Use the per-account numbers for your orders.', { a: nf(BACC.tot.lots), b: nf(B.addSh / 100) })}</div>` : '');
+  }
   $('result').innerHTML = out;
 
   /* ----- sell plan ----- */
@@ -1430,8 +1593,7 @@ function recalc() {
   let ACC = null;
   const selH = S.holdings[S.sel];
   if (selH && selH.combined && SP.act.length) {
-    if (after) so += `<div class="callout" style="display:block">${t('Per-account split is only shown for "Sell from: Current position", because planned buys are not assigned to an account.')}</div>`;
-    else if ((ACC = sellByAccount(SP, selH, sf))) {
+    if ((ACC = sellByAccount(SP, selH, sf, after && BACC ? BACC.rows.map(x => x.lots) : null, after && BACC ? BACC.rows.map(x => x.avgAfter) : null))) {
       so += `<div class="hint" style="margin-top:14px"><b>${t('Per account')}</b> · ${t('each account follows the same plan; P/L uses each account\'s own average')}</div>
       <div class="tscroll"><table><thead><tr><th>${t('Account')}</th><th>${t('Held')}</th><th>${t('Sell')}</th><th>%</th><th>${t('Net proceeds')}</th><th>${t('P/L')}</th><th>${t('Left')}</th></tr></thead><tbody>
         ${ACC.rows.map(x => `<tr><td>${esc(x.name)}</td><td>${nf(x.held)}</td><td><b>${nf(x.lots)}</b></td><td>${nf(x.pct * 100, 1)}</td><td>${nf(x.net)}</td><td class="${x.pl >= 0 ? 'good' : 'bad'}">${nf(x.pl)}</td><td>${nf(x.rem)}</td></tr>`).join('')}
@@ -1442,7 +1604,9 @@ function recalc() {
   }
   $('sellResult').innerHTML = so;
 
-  LAST = { tk, A, S0, close, cash, bf, sf, feeInAvg: S.feeInAvg, B, SP, after, baseSh, baseAvg, baseCash, ACC };
+  LAST = { tk, A, S0, close, cash, bf, sf, feeInAvg: S.feeInAvg, B, SP, after, baseSh, baseAvg, baseCash, ACC, BACC };
+  if (S.planKey && !S.linked) { S.plans = S.plans || {}; S.plans[S.planKey] = Object.assign(grabPlan(), { linked: false }); }
+  renderLinkInfo();
   if (typeof smartCalc === 'function' && S.smart) smartCalc();
   reverse(A, S0, bf);
   save();
@@ -1897,7 +2061,7 @@ function applyPlan(raw) {
   const fin = v => (typeof v === 'number' && isFinite(v)) ? v : '';
   S.holdings = [{ ticker: pos.ticker || 'NEW', name: 'Imported from Excel', nameKey: 'Imported from Excel', avg: fin(pos.avg) === '' ? NaN : pos.avg,
                   close: fin(pos.close) === '' ? NaN : pos.close, volume: fin(pos.shares) === '' ? NaN : pos.shares, manual: true }];
-  S.sel = 0;
+  S.sel = 0; S.linked = false; S.planKey = planKey(S.holdings[0]);
   $('tk').value = pos.ticker || ''; $('avg').value = fin(pos.avg); $('shares').value = fin(pos.shares);
   $('close').value = fin(pos.close); $('cash').value = fin(pos.cash);
   if (isFinite(f.buy)) $('bfee').value = Math.round(f.buy * 10000) / 10000;
@@ -1942,6 +2106,9 @@ $('sellBase').value = S.sellBase || 'current';
 if (S.sellTargets) { $('sellTgtNet').value = S.sellTargets.net || ''; $('sellTgtProfit').value = S.sellTargets.profit || ''; }
 ['buy', 'sell'].forEach(side => { const m = S[side + 'Max']; if (m) { $(side + 'Max').value = m.v || ''; $(side + 'MaxMode').value = m.mode === 'lots' ? 'lots' : 'pct'; } });
 S.smart = Object.assign({}, DEFAULT.smart, S.smart || {});
+S.plans = S.plans || {};
+if (S.planKey === undefined) S.planKey = planKey(S.holdings[S.sel]);
+if (S.linked) { const h = S.holdings[S.sel]; if (parentCombined(h)) { S.planKey = null; loadPlanFor(h); } else S.linked = false; }
 bindSmart();
 applyLang(S.lang || ((navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en'));
 
