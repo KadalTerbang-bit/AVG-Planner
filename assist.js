@@ -216,7 +216,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
   }
 
   /* ---------- describe + apply a parsed command ---------- */
-  const fmtMode = (side, c) => c.mode === 'left' ? t('Leftover to maximum') : c.mode === 'lots' ? `${nf(c.value)} lot` : c.mode === 'plots' ? `${nf(c.value, c.value % 1 ? 2 : 0)}% ${t('of lots held')}` : c.mode === 'pct' ? `${nf(c.value, c.value % 1 ? 2 : 0)}% ${t(side === 'buy' ? 'of cash' : 'of position')}` : `Rp ${nf(c.value)}`;
+  const fmtMode = (side, c) => c.mode === 'left' ? t('Leftover to maximum') : c.mode === 'lots' ? `${nf(c.value)} lot` : c.mode === 'plots' ? `${nf(c.value, c.value % 1 ? 2 : 0)}% ${t('of lots held')}` : c.mode === 'pct' ? `${nf(c.value, c.value % 1 ? 2 : 0)}% ${t(side === 'buy' ? 'of cash' : 'of lots held')}` : `Rp ${nf(c.value)}`;
   function describe(c) {
     if (c.type === 'tranche') return t(c.side === 'buy' ? 'Add buy tranche: <b>{p}</b> · <b>{s}</b>' : 'Add sell tranche: <b>{p}</b> · <b>{s}</b>', { p: nf(c.price, c.price % 1 ? 2 : 0), s: fmtMode(c.side, c) }) + (typeof tickNote === 'function' && tickNote(c.price) ? `<br><span class="warnc">⚠ ${tickNote(c.price)}</span>` : '');
     if (c.type === 'set') {

@@ -1426,10 +1426,10 @@ function bindSmart() {
 
 /* ---------------- Tranche rows (buy + sell) ---------------- */
 const BUY_MODES  = [['lots', 'Lots'], ['plots', '% lots'], ['pct', '% cash'], ['amt', 'Rp'], ['left', 'Leftover']];
-const SELL_MODES = [['lots', 'Lots'], ['pct', '% pos.'], ['amt', 'Rp'], ['left', 'Leftover (lots)'], ['leftNet', 'Leftover (net proceeds)'], ['leftProfit', 'Leftover (profit)']];
+const SELL_MODES = [['lots', 'Lots'], ['pct', '% lots'], ['amt', 'Rp'], ['left', 'Leftover (lots)'], ['leftNet', 'Leftover (net proceeds)'], ['leftProfit', 'Leftover (profit)']];
 const isLeft = m => m === 'left' || m === 'leftNet' || m === 'leftProfit';
 const modeLabel = (side, m) => t(({ buy: { lots: 'Lots', plots: '% of lots held', pct: '% of cash', amt: 'Amount (Rp)', left: 'Leftover to maximum' },
-                                  sell: { lots: 'Lots', pct: '% of position', amt: 'Amount (Rp)', left: 'Leftover to maximum', leftNet: 'Leftover to target net proceeds', leftProfit: 'Leftover to target profit' } })[side][m] || m);
+                                  sell: { lots: 'Lots', pct: '% of lots held', amt: 'Amount (Rp)', left: 'Leftover to maximum', leftNet: 'Leftover to target net proceeds', leftProfit: 'Leftover to target profit' } })[side][m] || m);
 
 function renderTranches(side) {
   const list = side === 'buy' ? S.buys : S.sells, box = $(side === 'buy' ? 'buys' : 'sells');
@@ -2376,7 +2376,8 @@ function readVisiblePlan(wb) {
       }
       if (isLab(label, 'Total') || label === '') { header = -1; return; }
       if (header > 0) {
-        const price = asNum(cellVal(row.getCell(2))), mode = modeOf(String(cellVal(row.getCell(3)) || '')), input = asNum(cellVal(row.getCell(4)));
+        const m0 = modeOf(String(cellVal(row.getCell(3)) || '')), mode = side === 'sell' && m0 === 'plots' ? 'pct' : m0, input = asNum(cellVal(row.getCell(4)));
+        const price = asNum(cellVal(row.getCell(2)));
         if (price > 0 && isLeft(mode)) (side === 'buy' ? out.buys : out.sells).push({ price: String(price), mode, value: '' });
         else if (price > 0 && input > 0) (side === 'buy' ? out.buys : out.sells).push({ price: String(price), mode, value: String(mode === 'pct' || mode === 'plots' ? Math.round(input * 10000) / 100 : input) });
       }
