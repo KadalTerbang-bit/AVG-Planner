@@ -1995,6 +1995,97 @@ $('obApply').onclick = () => {
   const sec = $(plan === 'buy' ? 'buys' : 'sells'); if (sec && sec.scrollIntoView) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
 };
 
+// Σ All accounts: one sheet with every account's buy tranches and one with every account's sell
+// tranches, stacked with a subtotal per account and a grand total. Each row carries its account's
+// own fee, average price and holding, so all the formulas stay on the sheet.
+function addAllAccountsSheets(wb, list, tk, used) {
+  const pick = (base) => { let n = base.slice(0, 31), k = 2; while (used.has(n.toLowerCase())) n = `${base.slice(0, 28)} ${k++}`; used.add(n.toLowerCase()); return n; };
+  const modeTxt = (side, x) => modeLabel(side, x.mode);
+  const style = (ws, row, n, kind) => {
+    for (let c = 1; c <= n; c++) {
+      const cell = ws.getCell(row, c);
+      cell.font = Object.assign({}, cell.font || {}, { bold: true });
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: kind === 'grand' ? 'FFA7F3D0' : XL.greenLight } };
+      cell.border = kind === 'grand' ? { top: { style: 'medium', color: { argb: XL.green } }, bottom: { style: 'double', color: { argb: XL.green } } } : { top: { style: 'thin', color: { argb: XL.green } } };
+    }
+  };
+  /* sell */
+  {
+    const ws = xlSheet(wb, pick(t('Sell - All accounts')), `${t('Sell Plan')} · ${tk} · ${t('every account')}`, 17);
+    const cols = [{ h: 'Account', w: 32 }, { h: '#', w: 5 }, { h: 'Sell price', w: 11, f: XL.dec2, inp: true }, { h: 'Size by', w: 24 },
+      { h: 'Lots', w: 9, f: XL.int, inp: true }, { h: 'Shares', w: 11, f: XL.int }, { h: 'Gross proceeds', w: 15, f: XL.int }, { h: 'Fee', w: 8, f: XL.pct, inp: true },
+      { h: 'Sell fee', w: 11, f: XL.int }, { h: 'Net proceeds', w: 15, f: XL.int }, { h: 'Average price', w: 11, f: XL.dec2, inp: true }, { h: 'Cost basis', w: 15, f: XL.int },
+      { h: 'Realized P/L', w: 14, f: XL.plInt, pl: true }, { h: 'Return', w: 9, f: XL.pct, pl: true }, { h: 'Lots held', w: 11, f: XL.int, inp: true },
+      { h: 'Lots remaining', w: 12, f: XL.int }, { h: 'Note', w: 28 }];
+    const rows = [], subRows = [], start = 5;
+    let R = start, tot = { lots: 0, shs: 0, gross: 0, fee: 0, net: 0, cost: 0, pl: 0, held: 0, rem: 0 };
+    list.forEach(({ acct, linked, L }) => {
+      const SP = L.SP, first = R, held = SP.baseLots;
+      SP.act.forEach(x => {
+        rows.push([acct, x.i + 1, x.p, modeTxt('sell', x), x.lots, F(`E${R}*100`, x.shs), F(`C${R}*F${R}`, x.gross), L.sf, F(`G${R}*H${R}`, x.fee), F(`G${R}-I${R}`, x.net),
+          L.baseAvg, F(`F${R}*K${R}`, x.costBasis), F(`J${R}-L${R}`, x.pl), F(`IF(L${R}=0,"",M${R}/L${R})`, x.ret), held, F(`O${R}-SUM(E$${first}:E${R})`, x.remLots), x.note || '']);
+        R++;
+      });
+      const last = R - 1, has = SP.act.length > 0, sum = c => has ? F(`SUM(${c}${first}:${c}${last})`, null) : 0;
+      const costSold = SP.act.reduce((a, x) => a + x.costBasis, 0);
+      rows.push([t('Subtotal {a}', { a: acct }) + (linked ? '' : ' (' + t('own plan') + ')'), null, null, null,
+        has ? F(`SUM(E${first}:E${last})`, SP.soldLots) : 0, has ? F(`SUM(F${first}:F${last})`, SP.soldLots * 100) : 0, has ? F(`SUM(G${first}:G${last})`, SP.gross) : 0, null,
+        has ? F(`SUM(I${first}:I${last})`, SP.fees) : 0, has ? F(`SUM(J${first}:J${last})`, SP.net) : 0, null, has ? F(`SUM(L${first}:L${last})`, costSold) : 0,
+        has ? F(`SUM(M${first}:M${last})`, SP.pl) : 0, F(`IF(L${R}=0,"",M${R}/L${R})`, costSold ? SP.pl / costSold : ''), held, has ? F(`P${last}`, SP.remLots) : held, '']);
+      subRows.push(R); R++;
+      Object.assign(tot, { lots: tot.lots + SP.soldLots, shs: tot.shs + SP.soldLots * 100, gross: tot.gross + SP.gross, fee: tot.fee + SP.fees, net: tot.net + SP.net,
+        cost: tot.cost + costSold, pl: tot.pl + SP.pl, held: tot.held + held, rem: tot.rem + SP.remLots });
+    });
+    const g = tot;
+    const gv = (c, v) => F(subRows.map(x => c + x).join('+') || '0', v);
+    const grand = R;
+    xlTable(ws, start - 1, cols, rows, [t('Total all accounts'), null, null, null, gv('E', g.lots), gv('F', g.shs), gv('G', g.gross), null, gv('I', g.fee), gv('J', g.net), null,
+      gv('L', g.cost), gv('M', g.pl), F(`IF(L${grand}=0,"",M${grand}/L${grand})`, g.cost ? g.pl / g.cost : ''), gv('O', g.held), gv('P', g.rem), null]);
+    subRows.forEach(x => style(ws, x, cols.length, 'sub')); style(ws, grand, cols.length, 'grand');
+    for (let k = start; k <= grand; k++) ws.getCell(k, 1).alignment = { horizontal: 'left', indent: subRows.includes(k) || k === grand ? 0 : 1 };
+    cols.forEach((c, i) => ws.getColumn(i + 1).width = c.w);
+    ws.views = [{ state: 'frozen', ySplit: start - 1, showGridLines: false }];
+  }
+  /* buy */
+  {
+    const ws = xlSheet(wb, pick(t('Buy - All accounts')), `${t('Buy Plan')} · ${tk} · ${t('every account')}`, 15);
+    const cols = [{ h: 'Account', w: 32 }, { h: '#', w: 5 }, { h: 'Buy price', w: 11, f: XL.dec2, inp: true }, { h: 'Size by', w: 24 },
+      { h: 'Lots', w: 9, f: XL.int, inp: true }, { h: 'Shares', w: 11, f: XL.int }, { h: 'Gross value', w: 15, f: XL.int }, { h: 'Fee', w: 8, f: XL.pct, inp: true },
+      { h: 'Buy fee', w: 11, f: XL.int }, { h: 'Cash used', w: 15, f: XL.int }, { h: 'Average price', w: 11, f: XL.dec2, inp: true }, { h: 'Volume (shares)', w: 13, f: XL.int, inp: true },
+      { h: 'Total lots after', w: 12, f: XL.int }, { h: 'Avg price after', w: 12, f: XL.dec2 }, { h: 'Note', w: 28 }];
+    const rows = [], subRows = [], start = 5;
+    let R = start, tot = { lots: 0, gross: 0, fee: 0, used: 0, after: 0 };
+    list.forEach(({ acct, linked, L }) => {
+      const B = L.B, first = R;
+      B.act.forEach(x => {
+        const cum = L.feeInAvg ? `SUM(J$${first}:J${R})` : `SUM(G$${first}:G${R})`;
+        rows.push([acct, x.i + 1, x.p, modeTxt('buy', x), x.lots, F(`E${R}*100`, x.shs), F(`C${R}*F${R}`, x.gross), L.bf, F(`G${R}*H${R}`, x.fee), F(`G${R}+I${R}`, x.cashUsed),
+          L.A, L.S0, F(`(L${R}+SUM(F$${first}:F${R}))/100`, x.cumLots), F(`(K${R}*L${R}+${cum})/(L${R}+SUM(F$${first}:F${R}))`, x.avgAfter), x.note || '']);
+        R++;
+      });
+      const last = R - 1, has = B.act.length > 0;
+      rows.push([t('Subtotal {a}', { a: acct }) + (linked ? '' : ' (' + t('own plan') + ')'), null, null, null,
+        has ? F(`SUM(E${first}:E${last})`, B.addSh / 100) : 0, has ? F(`SUM(F${first}:F${last})`, B.addSh) : 0, has ? F(`SUM(G${first}:G${last})`, B.gross) : 0, null,
+        has ? F(`SUM(I${first}:I${last})`, B.fees) : 0, has ? F(`SUM(J${first}:J${last})`, B.used) : 0, L.A, L.S0,
+        has ? F(`M${last}`, B.totSh / 100) : F(`L${R}/100`, L.S0 / 100), has ? F(`N${last}`, B.newAvg) : F(`K${R}`, L.A), '']);
+      subRows.push(R); R++;
+      Object.assign(tot, { lots: tot.lots + B.addSh / 100, gross: tot.gross + B.gross, fee: tot.fee + B.fees, used: tot.used + B.used, after: tot.after + B.totSh / 100 });
+    });
+    const gv = (c, v) => F(subRows.map(x => c + x).join('+') || '0', v);
+    const grand = R;
+    // combined average after the buys = (cost of every account's position + cash added) ÷ all shares
+    const costParts = subRows.map(x => `K${x}*L${x}`).join('+'), shParts = subRows.map(x => `M${x}*100`).join('+');
+    const addParts = subRows.map(x => (list[0] && list[0].L.feeInAvg ? 'J' : 'G') + x).join('+');
+    const totAfterSh = list.reduce((a, { L }) => a + L.B.totSh, 0), totCost = list.reduce((a, { L }) => a + L.B.cost, 0);
+    xlTable(ws, start - 1, cols, rows, [t('Total all accounts'), null, null, null, gv('E', tot.lots), gv('F', tot.lots * 100), gv('G', tot.gross), null, gv('I', tot.fee), gv('J', tot.used), null,
+      gv('L', list.reduce((a, { L }) => a + L.S0, 0)), gv('M', tot.after), F(`(${costParts}+${addParts})/(${shParts})`, totAfterSh ? totCost / totAfterSh : ''), null]);
+    subRows.forEach(x => style(ws, x, cols.length, 'sub')); style(ws, grand, cols.length, 'grand');
+    for (let k = start; k <= grand; k++) ws.getCell(k, 1).alignment = { horizontal: 'left', indent: subRows.includes(k) || k === grand ? 0 : 1 };
+    cols.forEach((c, i) => ws.getColumn(i + 1).width = c.w);
+    ws.views = [{ state: 'frozen', ySplit: start - 1, showGridLines: false }];
+  }
+}
+
 // Buy Plan + Sell Plan sheets for one holding's computed plan (L has the same shape as LAST)
 function addPlanSheets(wb, L, names, title) {
   const tk = L.tk || 'STOCK';
@@ -2010,7 +2101,7 @@ function addPlanSheets(wb, L, names, title) {
   // the 'Lots' line above was written before its reference existed; point it at the volume cell
   b.getCell(BR['Lots'].replace(/\$/g, '')).value = { formula: `${BR['Volume (shares)']}/100`, result: L.S0 / 100 };
   const bcols = [
-    { h: '#', w: 17 }, { h: 'Buy price', w: 11, f: XL.dec2, inp: true }, { h: 'Size by', w: 13 }, { h: 'Input', w: 14, inp: true },
+    { h: '#', w: 17 }, { h: 'Buy price', w: 11, f: XL.dec2, inp: true }, { h: 'Size by', w: 24 }, { h: 'Input', w: 14, inp: true },
     { h: 'Allocated cash', w: 16, f: XL.int }, { h: 'Lots', w: 14, f: XL.int, inp: true }, { h: 'Shares', w: 12, f: XL.int },
     { h: 'Gross value', w: 16, f: XL.int }, { h: 'Buy fee', w: 12, f: XL.int }, { h: 'Cash used', w: 16, f: XL.int },
     { h: 'Unused allocation', w: 15, f: XL.int }, { h: 'Total lots after', w: 13, f: XL.int }, { h: 'Avg price after', w: 14, f: XL.dec2 }, { h: 'Note', w: 30 }];
@@ -2064,7 +2155,7 @@ function addPlanSheets(wb, L, names, title) {
     ['Cash before sells', L.baseCash, XL.int, true], ['Sell fee', L.sf, XL.pct, true]]);
   const SR = s.refs;
   const scols = [
-    { h: '#', w: 17 }, { h: 'Sell price', w: 11, f: XL.dec2, inp: true }, { h: 'Size by', w: 13 }, { h: 'Input', w: 14, inp: true },
+    { h: '#', w: 17 }, { h: 'Sell price', w: 11, f: XL.dec2, inp: true }, { h: 'Size by', w: 24 }, { h: 'Input', w: 14, inp: true },
     { h: 'Lots', w: 9, f: XL.int, inp: true }, { h: 'Shares', w: 12, f: XL.int }, { h: 'Gross proceeds', w: 16, f: XL.int },
     { h: 'Sell fee', w: 12, f: XL.int }, { h: 'Net proceeds', w: 16, f: XL.int }, { h: 'Cost basis', w: 16, f: XL.int },
     { h: 'Realized P/L', w: 15, f: XL.plInt, pl: true }, { h: 'Return', w: 10, f: XL.pct, pl: true }, { h: 'Lots remaining', w: 13, f: XL.int }, { h: 'Note', w: 30 }];
@@ -2121,6 +2212,7 @@ async function buildWorkbook() {
       while (used.has(n.toLowerCase())) n = `${n.slice(0, 28)} ${k++}`;
       used.add(n.toLowerCase()); return n;
     };
+    const accList = [];
     accountsOf(selH).forEach(h => {
       const stored = S.plans && S.plans[planKey(h)];
       const linked = !(stored && stored.linked === false);
@@ -2130,9 +2222,11 @@ async function buildWorkbook() {
       const AL = { tk, A, S0: h.volume, close: h.close, cash, bf: R.bf, sf: R.sf, feeInAvg: S.feeInAvg, B: R.B, SP: R.SP, after: R.after,
                    baseSh: R.after ? R.B.totSh : h.volume, baseAvg: R.after ? R.B.newAvg : A, baseCash: R.after ? R.B.cashAfter : cash, ACC: null, BACC: null };
       const acct = h.section || h.ticker;
-      addPlanSheets(wb, AL, { buy: sheetName(t('Buy'), acct), sell: sheetName(t('Sell'), acct) },
-        `${tk} · ${acct}` + (linked ? ' · ' + t('linked to Σ All accounts') : ' · ' + t('own plan')));
+      accList.push({ acct, linked, L: AL });
     });
+    addAllAccountsSheets(wb, accList, tk, used);
+    accList.forEach(({ acct, linked, L: AL }) => addPlanSheets(wb, AL, { buy: sheetName(t('Buy'), acct), sell: sheetName(t('Sell'), acct) },
+      `${tk} · ${acct}` + (linked ? ' · ' + t('linked to Σ All accounts') : ' · ' + t('own plan'))));
   }
 
   // hidden sheet: exact plan as JSON so the app can re-open this file
