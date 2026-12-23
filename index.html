@@ -1425,10 +1425,10 @@ function bindSmart() {
 }
 
 /* ---------------- Tranche rows (buy + sell) ---------------- */
-const BUY_MODES  = [['lots', 'Lots'], ['pct', '% cash'], ['amt', 'Rp'], ['left', 'Leftover']];
+const BUY_MODES  = [['lots', 'Lots'], ['plots', '% lots'], ['pct', '% cash'], ['amt', 'Rp'], ['left', 'Leftover']];
 const SELL_MODES = [['lots', 'Lots'], ['pct', '% pos.'], ['amt', 'Rp'], ['left', 'Leftover (lots)'], ['leftNet', 'Leftover (net proceeds)'], ['leftProfit', 'Leftover (profit)']];
 const isLeft = m => m === 'left' || m === 'leftNet' || m === 'leftProfit';
-const modeLabel = (side, m) => t(({ buy: { lots: 'Lots', pct: '% of cash', amt: 'Amount (Rp)', left: 'Leftover to maximum' },
+const modeLabel = (side, m) => t(({ buy: { lots: 'Lots', plots: '% of lots held', pct: '% of cash', amt: 'Amount (Rp)', left: 'Leftover to maximum' },
                                   sell: { lots: 'Lots', pct: '% of position', amt: 'Amount (Rp)', left: 'Leftover to maximum', leftNet: 'Leftover to target net proceeds', leftProfit: 'Leftover to target profit' } })[side][m] || m);
 
 function renderTranches(side) {
@@ -1506,7 +1506,11 @@ function planBuys(A, S0, cash, bf, feeInAvg, maxLots) {
     r.lotCost = p * 100 * (1 + bf);
     if (tr.mode === 'left') { rows.push(r); return; }
     if (tr.mode === 'lots') r.lots = Math.floor(v);
-    else {
+    else if (tr.mode === 'plots') {
+      // % of the lots already held (e.g. 10% of 11.347 lot → 1.134 lot)
+      r.lots = Math.floor(Math.floor(S0 / 100) * v / 100 + 1e-9);
+      if (r.lots === 0) r.note = S0 > 0 ? t('{p}% of {l} lot is less than 1 lot', { p: nf(v, 2), l: nf(Math.floor(S0 / 100)) }) : t('no lots held yet');
+    } else {
       if (tr.mode === 'pct') { pctSum += v; r.alloc = isFinite(cash) ? cash * v / 100 : NaN; }
       else r.alloc = v;
       if (!isFinite(r.alloc)) { r.skip = true; r.note = t('enter cash available in step 3'); rows.push(r); return; }
@@ -1683,6 +1687,8 @@ function recalc() {
       ? `→ <b>${nf(r.lots)} lot</b> · ` + t('Cash used <b>{u}</b> (incl. fee {f})', { u: nf(r.cashUsed), f: nf(r.fee) }) + (r.note ? ` · <span class="hint">${r.note}</span>` : '')
       : r.mode === 'lots'
       ? t('Cash used <b>{u}</b> (incl. fee {f})', { u: nf(r.cashUsed), f: nf(r.fee) }) + (isFinite(cash) ? ' · ' + t('{p}% of cash', { p: nf(r.cashUsed / cash * 100, 1) }) : '')
+      : r.mode === 'plots'
+      ? `→ <b>${nf(r.lots)} lot</b> · ` + t('Cash used <b>{u}</b> (incl. fee {f})', { u: nf(r.cashUsed), f: nf(r.fee) }) + (isFinite(cash) ? ' · ' + t('{p}% of cash', { p: nf(r.cashUsed / cash * 100, 1) }) : '') + (r.note ? ` · <span class="warnc">${r.note}</span>` : '')
       : `→ <b>${nf(r.lots)} lot</b> · ` + t('cash used <b>{u}</b> of {a}', { u: nf(r.cashUsed), a: nf(r.alloc) }) + (r.lots ? ' · ' + t('{x} unused', { x: nf(r.left) }) : '') +
         (r.note ? ` · <span class="warnc">${r.note}</span>` : ''));
   });
@@ -2148,7 +2154,7 @@ function addAllAccountsSheets(wb, list, tk, used) {
 function addPlanSheets(wb, L, names, title) {
   const tk = L.tk || 'STOCK';
   const modeTxt = (side, r) => modeLabel(side, r.mode);
-  const inputTxt = r => isLeft(r.mode) ? t('auto') : r.mode === 'pct' ? r.input / 100 : r.input;
+  const inputTxt = r => isLeft(r.mode) ? t('auto') : r.mode === 'pct' || r.mode === 'plots' ? r.input / 100 : r.input;
   /* Buy Plan */
   const b = xlSheet(wb, names.buy, `${t('Buy Plan')} · ${title}`);
   let r = xlInfo(b, 4, 'Current position', [
@@ -2181,7 +2187,7 @@ function addPlanSheets(wb, L, names, title) {
     null, F(`L${b1}`, B.totSh / 100), F(`M${b1}`, B.newAvg), null] : null);
   const bTot = b1 + 1;
   // per-row formats for the Input column (% vs number)
-  B.act.forEach((x, i) => { b.getCell(b0 + i, 4).numFmt = x.mode === 'pct' ? XL.pct : XL.int; });
+  B.act.forEach((x, i) => { b.getCell(b0 + i, 4).numFmt = x.mode === 'pct' || x.mode === 'plots' ? XL.pct : XL.int; });
   bcols.forEach((c, i) => b.getColumn(i + 1).width = c.w);
   if (B.act.length) {
     r = xlInfo(b, r, 'Result', [
@@ -2346,7 +2352,7 @@ const asNum = v => typeof v === 'number' ? v : (typeof v === 'string' && /^[\d.,
 const isLab = (label, en) => { const l = label.toLowerCase(); return l === en.toLowerCase() || l === String(I18N.id[en] || '').toLowerCase(); };
 function readVisiblePlan(wb) {
   const out = { position: {}, fees: {}, buys: [], sells: [], sellBase: 'current' };
-  const modeOf = x => /(leftover|sisa).*(net|bersih)/i.test(x) ? 'leftNet' : /(leftover|sisa).*(profit|untung)/i.test(x) ? 'leftProfit' : /leftover|sisa/i.test(x) ? 'left' : /lot/i.test(x) ? 'lots' : /%/.test(x) ? 'pct' : 'amt';
+  const modeOf = x => /(leftover|sisa).*(net|bersih)/i.test(x) ? 'leftNet' : /(leftover|sisa).*(profit|untung)/i.test(x) ? 'leftProfit' : /leftover|sisa/i.test(x) ? 'left' : /%.*lot/i.test(x) ? 'plots' : /lot/i.test(x) ? 'lots' : /%/.test(x) ? 'pct' : 'amt';
   function scanSheet(ws, side) {
     if (!ws) return false;
     let header = 0;
@@ -2372,7 +2378,7 @@ function readVisiblePlan(wb) {
       if (header > 0) {
         const price = asNum(cellVal(row.getCell(2))), mode = modeOf(String(cellVal(row.getCell(3)) || '')), input = asNum(cellVal(row.getCell(4)));
         if (price > 0 && isLeft(mode)) (side === 'buy' ? out.buys : out.sells).push({ price: String(price), mode, value: '' });
-        else if (price > 0 && input > 0) (side === 'buy' ? out.buys : out.sells).push({ price: String(price), mode, value: String(mode === 'pct' ? Math.round(input * 10000) / 100 : input) });
+        else if (price > 0 && input > 0) (side === 'buy' ? out.buys : out.sells).push({ price: String(price), mode, value: String(mode === 'pct' || mode === 'plots' ? Math.round(input * 10000) / 100 : input) });
       }
     });
     return true;
@@ -2419,7 +2425,7 @@ function cleanPlan(p) {
     position: { ticker: String(pos.ticker || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6),
                 avg: n(pos.avg), shares: n(pos.shares), close: n(pos.close), cash: n(pos.cash) },
     fees: { buy: n(f.buy), sell: n(f.sell), feeInAvg: typeof f.feeInAvg === 'boolean' ? f.feeInAvg : undefined },
-    buys: tr(p.buys, ['lots', 'pct', 'amt', 'left']), sells: tr(p.sells, ['pct', 'lots', 'amt', 'left', 'leftNet', 'leftProfit']),
+    buys: tr(p.buys, ['lots', 'plots', 'pct', 'amt', 'left']), sells: tr(p.sells, ['pct', 'lots', 'amt', 'left', 'leftNet', 'leftProfit']),
     sellTargets: p.sellTargets ? { net: numStr(p.sellTargets.net), profit: numStr(p.sellTargets.profit) } : null,
     buyMax: p.buyMax ? { v: numStr(p.buyMax.v), mode: p.buyMax.mode === 'lots' ? 'lots' : 'pct' } : null,
     sellMax: p.sellMax ? { v: numStr(p.sellMax.v), mode: p.sellMax.mode === 'lots' ? 'lots' : 'pct' } : null,
