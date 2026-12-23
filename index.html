@@ -152,6 +152,24 @@
   .feet th,.feet td{padding:4px 4px;border-bottom:1px solid var(--line);text-align:left}
   .feet input{padding:5px 7px;width:100%;min-width:60px;text-align:right}
   .feet tr.cur td{color:var(--accent)}
+  #sideTab{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:45;display:flex;flex-direction:column;align-items:center;gap:6px;
+    background:var(--accent);color:var(--onAccent);border:0;border-radius:12px 0 0 12px;padding:12px 7px;box-shadow:0 4px 14px rgba(0,0,0,.35);font-weight:700}
+  #sideTab .st-lbl{writing-mode:vertical-rl;transform:rotate(180deg);font-size:12px;letter-spacing:.05em}
+  #sideShade{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:55;display:none}
+  #sideDrawer{position:fixed;top:0;right:0;bottom:0;width:min(300px,85vw);z-index:56;background:var(--card);border-left:1px solid var(--line);
+    transform:translateX(100%);transition:transform .2s ease;padding:16px 12px;display:flex;flex-direction:column;gap:8px;overflow:auto}
+  body.sd-open #sideDrawer{transform:none} body.sd-open #sideShade{display:block}
+  .sd-title{font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;font-size:12px;margin:0 4px 4px}
+  .sd-item{text-align:left;background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:12px;padding:12px}
+  .sd-item b{display:block;font-size:15px} .sd-item small{color:var(--muted)}
+  .sd-item.on{border-color:var(--accent);background:var(--accentSoft)} .sd-item.on b{color:var(--accent)}
+  .st-card{border-left:4px solid var(--good)} .st-card.st-sell{border-left-color:var(--bad)}
+  #stList>.card{margin-bottom:var(--gap)} #stepsView>.card{margin-bottom:var(--gap)}
+  .st-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+  .st-tog{background:none;border:0;color:var(--text);font-size:18px;width:28px;padding:0}
+  .st-sum{font-size:13px;color:var(--muted)} .st-tools{margin-left:auto;display:flex;gap:4px}
+  .st-tools .btn{padding:4px 9px}
+  .st-res{margin-top:8px}
   .linkbox{border-left:3px solid var(--accent);background:var(--accentSoft);padding:8px 10px;border-radius:8px;font-size:13px;margin:0 0 10px}
   .linkbox.off{border-left-color:var(--muted);background:var(--card2)}
   .tabs{display:flex;gap:6px;margin:0 0 12px}
@@ -388,6 +406,44 @@
       <div id="exportStatus" data-dyn class="hint" style="margin-top:6px"></div>
     </section>
   </div>
+
+  <!-- Multi-step plan (buy, sell, buy again…) -->
+  <div id="stepsView" style="display:none">
+    <section class="card">
+      <h2>🪜 Multi-step plan</h2>
+      <div class="hint" data-i style="margin:-4px 0 10px">Plan buys and sells in order. Each step starts from the lots, average price and cash the step before it ended with. Selling keeps the average price; buying recalculates it.</div>
+      <div id="stHolding" data-dyn style="font-size:15px"></div>
+      <div id="stStart" class="hint" data-dyn style="margin:4px 0 8px"></div>
+      <div class="fields"><div class="full"><label>Cash available</label><input id="stCash" type="number" inputmode="decimal" step="any" placeholder="needed for % / amount allocation"></div></div>
+      <div class="hint" data-i style="margin-top:6px">Pick the holding on the Planner (or with the bar at the top when you scroll).</div>
+      <div id="stLink" data-dyn style="margin-top:8px"></div>
+      <div class="row" style="margin-top:6px"><button class="btn small ghost" id="stCollapse">▾▸ Fold / unfold all steps</button></div>
+    </section>
+    <div id="stList" data-dyn></div>
+    <section class="card">
+      <div class="row" id="stAddRow">
+        <button class="btn primary small" id="stAddBuy">+ Add buy step</button>
+        <button class="btn small" id="stAddSell" style="border-color:var(--bad);color:var(--bad)">+ Add sell step</button>
+      </div>
+      <h2 style="margin-top:12px">Result after all steps</h2>
+      <div id="stEnd" data-dyn></div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn small" id="stExport">⬇ Export steps to Excel</button>
+        <button class="btn small ghost" id="stTrack">📌 Track steps in Realized</button>
+      </div>
+      <div id="stStatus" class="hint" data-dyn style="margin-top:6px"></div>
+    </section>
+  </div>
+
+  <!-- side menu -->
+  <button id="sideTab" aria-label="Menu"><span>☰</span><span class="st-lbl" data-i>Plans</span></button>
+  <div id="sideShade"></div>
+  <nav id="sideDrawer" aria-label="Plans">
+    <div class="sd-title">Plans</div>
+    <button class="sd-item" data-view="plan"><b>🧮 Simple planner</b><small>One buy plan and one sell plan</small></button>
+    <button class="sd-item" data-view="steps"><b>🪜 Multi-step plan</b><small>Buy, sell, buy again… in order</small></button>
+    <button class="sd-item" data-view="real"><b>✅ Realized</b><small>Tick off what was filled</small></button>
+  </nav>
 
   <!-- Realized buy/sell tracker -->
   <div id="realView" style="display:none">
@@ -764,7 +820,7 @@ function renderHoldBar() {
 }
 let holdCardVisible = true;
 function updateHoldBar() {
-  const show = !holdCardVisible && S.holdings.length > 1 && $('planView').style.display !== 'none';
+  const show = !holdCardVisible && S.holdings.length > 1 && $('realView').style.display === 'none';
   $('holdBar').classList.toggle('show', show);
 }
 if ('IntersectionObserver' in window) {
@@ -782,6 +838,7 @@ function selectHolding(i) {
   loadFeesFor(h);
   loadPlanFor(h);
   renderHoldings(); renderBuys(); renderSells(); recalc();
+  window.dispatchEvent(new Event('holdingchange'));
 }
 
 /* ---------- fees per account ---------- */
@@ -1878,7 +1935,7 @@ function xlTable(ws, startRow, cols, rows, total) {
 const OB = { plan: 'buy', res: null, rows: [] };
 function obShow(on) { $('obModal').style.display = on ? 'block' : 'none'; }
 function obProgress(p, msg) { $('obProg').style.display = p == null ? 'none' : 'block'; if (p != null) $('obProg').firstElementChild.style.width = Math.round(p * 100) + '%'; if (msg != null) $('obStatus').textContent = msg; }
-['buy', 'sell'].forEach(side => $(side === 'buy' ? 'obBuy' : 'obSell').onclick = () => { OB.plan = side; $('obFile').value = ''; $('obFile').click(); });
+['buy', 'sell'].forEach(side => $(side === 'buy' ? 'obBuy' : 'obSell').onclick = () => { OB.plan = side; OB.onApply = null; $('obFile').value = ''; $('obFile').click(); });
 $('obAgain').onclick = () => { $('obFile').value = ''; $('obFile').click(); };
 $('obClose').onclick = () => obShow(false);
 $('obModal').addEventListener('click', e => { if (e.target.id === 'obModal') obShow(false); });
@@ -1907,7 +1964,7 @@ async function scanOrderBook(file) {
     if (!res.levels.length) { $('obStatus').textContent = t('No order book found in this picture. Use a screenshot that shows the price, lot and freq columns.'); return; }
     OB.res = res;
     const has = s => res.levels.some(l => l.side === s);
-    $('obPlan').value = OB.plan;
+    $('obPlan').value = OB.plan; $('obPlan').disabled = !!OB.onApply;
     $('obSideBox').style.display = res.side === 'both' ? '' : 'none';
     $('obSide').value = res.side === 'both' ? (OB.plan === 'buy' ? 'bid' : 'ask') : res.side;
     $('obSize').value = 'queue'; obFillSizeSelect();
@@ -1987,6 +2044,7 @@ $('obApply').onclick = () => {
   const add = on.map(r => r.mode === 'queue' ? { price: String(r.price), mode: 'lots', value: String(Math.floor(r.lots || 0)) }
                          : r.mode === 'blank' ? { price: String(r.price), mode: blankMode, value: '' }
                          : { price: String(r.price), mode: r.mode, value: '' });
+  if (OB.onApply) { const cb = OB.onApply; OB.onApply = null; cb(add, $('obReplace').checked); obShow(false); return; }
   const keep = $('obReplace').checked ? [] : list.filter(tr => parseFloat(tr.price) > 0);
   const next = keep.concat(add);
   if (plan === 'buy') S.buys = next; else S.sells = next;
@@ -2451,6 +2509,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 </script>
 <script src="realized.js"></script>
+<script src="steps.js"></script>
 <script src="assist.js"></script>
 </body>
 </html>

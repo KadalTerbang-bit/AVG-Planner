@@ -22,7 +22,8 @@
       price, fill: fin(it.fill) > 0 ? fin(it.fill) : price,
       plan: Math.floor(plan), lots: fin(it.lots) >= 0 ? Math.floor(fin(it.lots)) : 0,
       avg: fin(it.avg), held: fin(it.held), fee: fin(it.fee) >= 0 && fin(it.fee) < 0.2 ? fin(it.fee) : 0,
-      feeInAvg: it.feeInAvg !== false
+      feeInAvg: it.feeInAvg !== false,
+      step: str(it.step, 24)
     };
   }
   try { const v = JSON.parse(localStorage.getItem(KEY) || 'null'); if (v && Array.isArray(v.items)) R = { items: v.items.map(clean).filter(Boolean) }; } catch (e) { console.warn(e); }
@@ -103,6 +104,21 @@
     return true;
   }
 
+  // add tranches from another planner (e.g. the multi-step plan); same merge rules as track()
+  function addRows(rows, tk) {
+    let added = 0, updated = 0;
+    const date = new Date().toISOString().slice(0, 10);
+    rows.filter(o => o.plan > 0).forEach(o => {
+      const it = clean(Object.assign({ id: newId(), date, ticker: tk, lots: 0, feeInAvg: S.feeInAvg }, o));
+      if (!it) return;
+      const ex = R.items.find(x => x.ticker === it.ticker && x.acct === it.acct && x.side === it.side && x.price === it.price && (x.step || '') === (it.step || ''));
+      if (ex) { ex.plan = it.plan; ex.date = it.date; if (!ex.lots) { ex.avg = it.avg; ex.held = it.held; ex.fee = it.fee; ex.fill = it.price; } updated++; }
+      else { R.items.push(it); added++; }
+    });
+    store(); render();
+    return { added, updated };
+  }
+
   /* ---------- view ---------- */
   let flash = '', flashBad = false;
   function msg(text, bad) {
@@ -146,7 +162,7 @@
   }
   function infoHtml(it, c) {
     c = c || calc(it);
-    const planned = t('planned @ {p} · {d}', { p: nf(it.price), d: it.date }) + (it.fill !== it.price ? ' · ' + t('filled @ {p}', { p: nf(it.fill) }) : '');
+    const planned = (it.step ? it.step + ' · ' : '') + t('planned @ {p} · {d}', { p: nf(it.price), d: it.date }) + (it.fill !== it.price ? ' · ' + t('filled @ {p}', { p: nf(it.fill) }) : '');
     if (!it.lots) return esc(planned);
     return (it.side === 'buy'
       ? t('cash used <b>{c}</b> (fee {f})', { c: nf(c.cash), f: nf(c.fee) })
@@ -297,10 +313,15 @@
 
   /* ---------- tabs + wiring ---------- */
   function showTab(tab) {
+    if (!['plan', 'steps', 'real'].includes(tab)) tab = 'plan';
     const real = tab === 'real';
-    document.getElementById('planView').style.display = real ? 'none' : '';
+    document.getElementById('planView').style.display = tab === 'plan' ? '' : 'none';
     document.getElementById('realView').style.display = real ? '' : 'none';
+    document.getElementById('stepsView').style.display = tab === 'steps' ? '' : 'none';
     document.querySelectorAll('#tabs .tab').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+    document.querySelectorAll('#sideDrawer .sd-item').forEach(b => b.classList.toggle('on', b.dataset.view === tab));
+    document.body.classList.remove('sd-open');
+    window.dispatchEvent(new CustomEvent('avgview', { detail: tab }));
     try { localStorage.setItem('avgTab', tab); } catch (e) {}
     if (typeof updateHoldBar === 'function') updateHoldBar();
     if (real) { flash = ''; render(); }
@@ -329,8 +350,12 @@
     R.items = []; store(); render();
   };
 
-  window.Realized = { track, render, loadWorkbook, showTab, get items() { return R.items; } };
+  window.Realized = { track, render, loadWorkbook, showTab, addRows, get items() { return R.items; } };
   render();
   let start = 'plan'; try { start = localStorage.getItem('avgTab') || 'plan'; } catch (e) {}
-  showTab(start === 'real' ? 'real' : 'plan');
+  document.getElementById('sideTab').onclick = () => document.body.classList.add('sd-open');
+  document.getElementById('sideShade').onclick = () => document.body.classList.remove('sd-open');
+  document.querySelectorAll('#sideDrawer .sd-item').forEach(b => b.onclick = () => { showTab(b.dataset.view); scrollTo(0, 0); });
+  window.Realized.addRows = addRows;
+  window.__startTab = start;
 })();
