@@ -170,6 +170,10 @@
   .st-sum{font-size:13px;color:var(--muted)} .st-tools{margin-left:auto;display:flex;gap:4px}
   .st-tools .btn{padding:4px 9px}
   .st-res{margin-top:8px}
+  .incl{display:flex;flex-direction:column;gap:4px;margin:8px 0 6px}
+  .incl-row{display:flex;align-items:center;gap:8px;background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:0;cursor:pointer}
+  .incl-row input{width:18px;height:18px;margin:0}
+  .incl-row.off{opacity:.55} .incl-row .incl-share{margin-left:auto;font-weight:700}
   .linkbox{border-left:3px solid var(--accent);background:var(--accentSoft);padding:8px 10px;border-radius:8px;font-size:13px;margin:0 0 10px}
   .linkbox.off{border-left-color:var(--muted);background:var(--card2)}
   .tabs{display:flex;gap:6px;margin:0 0 12px}
@@ -794,7 +798,9 @@ function renderHoldings() {
     <div class="holding ${i === S.sel ? 'sel' : ''}" data-i="${i}">
       <div class="tk">${esc(h.ticker)}</div>
       <div class="meta"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${h.combined ? `<b class="good">Σ ${t('All accounts ({n})', { n: h.accounts })}</b>${h.grandOk ? ' ✓ Grand Total' : ''}` : (h.section ? `<b>${esc(h.section)}</b> · ` : '') + esc(h.nameKey ? t(h.nameKey) : h.name)}</div>
-        ${t('Avg')} <b>${nf(h.avg, 2)}</b> · ${t('Close')} <b>${nf(h.close)}</b> · <b>${nf(h.volume / 100)}</b> lot</div>
+        ${t('Avg')} <b>${nf(h.avg, 2)}</b> · ${t('Close')} <b>${nf(h.close)}</b> · <b>${nf(h.volume / 100)}</b> lot
+        ${h.combined && hasExcl(h) ? `<div class="hint">${t('In the plan: {n} of {m} accounts · {l} lot', { n: accountsOf(h).length, m: allAccountsOf(h).length, l: nf(combPos(h).volume / 100) })}</div>` : ''}
+        ${!h.combined && parentCombined(h) && isExcluded(h) ? `<div class="hint warnc">${t('Left out of the Σ plan')}</div>` : ''}</div>
       ${h.tickerMissing && (h.verified || h.repaired) ? `<span class="badge warn">${t('enter ticker')}</span>` : h.manual ? `<span class="badge ok">${t('manual')}</span>` : h.verified ? `<span class="badge ok">${t('✓ checked')}</span>` : h.repaired ? `<span class="badge ok" title="${t('A misread number was rebuilt from the other columns')}">${t('↻ rebuilt')}</span>` : `<span class="badge warn">${t('⚠ verify')}</span>`}
     </div>`).join('');
   box.querySelectorAll('.holding').forEach(el => el.onclick = () => selectHolding(+el.dataset.i));
@@ -833,6 +839,7 @@ function selectHolding(i) {
   if (h) {
     $('tk').value = h.ticker; $('close').value = isFinite(h.close) ? h.close : '';
     $('avg').value = isFinite(h.avg) ? h.avg : ''; $('shares').value = isFinite(h.volume) ? h.volume : '';
+    if (h.combined && hasExcl(h)) { const P = combPos(h); $('avg').value = Math.round(P.avg * 10000) / 10000; $('shares').value = P.volume; }
     if (isFinite(h.close)) $('tprice').value = h.close;   // reverse calc defaults to this stock's close
   }
   loadFeesFor(h);
@@ -925,12 +932,43 @@ function parentCombined(h) {
   if (!h || h.combined || !((h.sectionNo || 0) > 0)) return null;
   return S.holdings.find(x => x.combined && x.ticker === h.ticker) || null;
 }
-const accountsOf = comb => S.holdings.filter(h => !h.combined && h.ticker === comb.ticker && (h.sectionNo || 0) > 0 && h.volume > 0);
+// every account of a Σ line, and the ones included in its plan (an account can be left out)
+const allAccountsOf = comb => S.holdings.filter(h => !h.combined && h.ticker === comb.ticker && (h.sectionNo || 0) > 0 && h.volume > 0);
+const isExcluded = h => !!(S.excluded && S.excluded[planKey(h)]);
+const accountsOf = comb => allAccountsOf(comb).filter(h => !isExcluded(h));
+const hasExcl = comb => allAccountsOf(comb).some(isExcluded);
+// position of the included accounts only (lots and average the Σ plan works from)
+function combPos(comb) {
+  const accs = accountsOf(comb), vol = accs.reduce((a, x) => a + (x.volume || 0), 0);
+  const cost = accs.reduce((a, x) => a + (isFinite(x.preciseAvg) && S.precise ? x.preciseAvg : x.avg) * (x.volume || 0), 0);
+  return { volume: vol, avg: vol > 0 ? cost / vol : NaN };
+}
+function setIncluded(key, on) {
+  S.excluded = S.excluded || {};
+  const h = S.holdings[S.sel], comb = h && h.combined ? h : parentCombined(h);
+  if (!on && comb && accountsOf(comb).length <= 1) { alert(t('At least one account has to stay in the plan.')); return false; }
+  if (on) delete S.excluded[key]; else S.excluded[key] = true;
+  if (h && h.combined) { const P = combPos(h); $('avg').value = Math.round(P.avg * 10000) / 10000; $('shares').value = P.volume; loadFeesFor(h); }
+  if (h && comb && !h.combined && S.linked) { S.planKey = null; loadPlanFor(h); renderBuys(); renderSells(); }
+  renderHoldings(); recalc(); save();
+  window.dispatchEvent(new Event('holdingchange'));
+  return true;
+}
+// tick boxes for which accounts take part in the Σ plan
+function inclusionHtml(comb) {
+  const all = allAccountsOf(comb), inc = accountsOf(comb), tot = inc.reduce((a, x) => a + Math.floor(x.volume / 100), 0);
+  return `<div class="incl">` + all.map(a => { const on = !isExcluded(a), lots = Math.floor(a.volume / 100);
+    return `<label class="incl-row ${on ? '' : 'off'}"><input type="checkbox" data-incl="${esc(planKey(a))}" ${on ? 'checked' : ''}>
+      <b>${esc(a.section || a.ticker)}</b> <span class="hint">${nf(lots)} lot</span>
+      <span class="incl-share">${on ? nf(lots / tot * 100, 1) + '%' : esc(t('left out'))}</span></label>`; }).join('') + `</div>`;
+}
+document.addEventListener('change', e => { const el = e.target; if (el && el.matches && el.matches('[data-incl]')) { if (!setIncluded(el.dataset.incl, el.checked)) el.checked = true; } });
 const maxFrom = (m, posLots) => { const v = parseFloat(m && m.v); if (!(v > 0)) return NaN; return m.mode === 'lots' ? Math.floor(v) : (posLots > 0 ? Math.floor(posLots * v / 100 + 1e-9) : NaN); };
 // run the planner on a stored plan without showing it (used to work out the Σ plan from an account)
 function planFor(p, h) {
   p = Object.assign(blankPlan(), p || {});
-  const A = isFinite(h.preciseAvg) && S.precise ? h.preciseAvg : h.avg, S0 = h.volume || 0, cash = num($('cash'));
+  const P = h.combined && hasExcl(h) ? combPos(h) : null;
+  const A = P ? P.avg : isFinite(h.preciseAvg) && S.precise ? h.preciseAvg : h.avg, S0 = P ? P.volume : h.volume || 0, cash = num($('cash'));
   const fh = feeOf(h), bf = fh.buy / 100, sf = fh.sell / 100;
   const keep = [S.buys, S.sells];
   S.buys = clonePlanList(p.buys); S.sells = clonePlanList(p.sells);
@@ -956,7 +994,7 @@ function splitExact(total, held) {
 // ladder rounds per account exactly like one big order)
 function buyByAccount(B, comb, bf, feeInAvg) {
   const accs = accountsOf(comb);
-  if (accs.length < 2) return null;
+  if (!accs.length || allAccountsOf(comb).length < 2) return null;
   const held = accs.map(a => Math.floor(a.volume / 100)), got = held.map(() => 0);
   const rows = accs.map(a => ({ name: a.section || a.ticker, owner: a.owner || '', h: a, avg: isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: Math.floor(a.volume / 100), vol: a.volume, lots: 0, cash: 0, costAdd: 0, tr: [], bf: feeOf(a).buy / 100 }));
   let cum = 0;
@@ -1009,13 +1047,18 @@ function renderLinkInfo() {
   const h = S.holdings[S.sel], comb = parentCombined(h);
   let html = '';
   if (h && h.combined) {
-    const accs = accountsOf(h), tot = accs.reduce((a, x) => a + Math.floor(x.volume / 100), 0);
-    if (accs.length >= 2) {
+    const accs = accountsOf(h);
+    if (allAccountsOf(h).length >= 2) {
       const own = accs.filter(a => S.plans && S.plans[planKey(a)] && S.plans[planKey(a)].linked === false);
-      html = `<div class="linkbox">🔗 ${t('Each account follows this plan by its share of the total lots:')} ` +
-        accs.map(a => `<b>${esc(a.section || a.ticker)}</b> ${nf(Math.floor(a.volume / 100) / tot * 100, 1)}%`).join(' · ') +
-        (own.length ? `<br><span class="warnc">${esc(t('Not linked (own plan): {x}', { x: own.map(a => a.section || a.ticker).join(', ') }))}</span>` : '') + `</div>`;
+      const P = combPos(h);
+      html = `<div class="linkbox">🔗 ${t('Each ticked account follows this plan by its share of the ticked accounts\' lots. Untick an account to leave it out.')}` +
+        inclusionHtml(h) +
+        (hasExcl(h) ? `<div class="hint">${t('The plan works from the ticked accounts only: {l} lot, avg {a}.', { l: nf(P.volume / 100), a: nf(P.avg, 2) })}</div>` : '') +
+        (own.length ? `<span class="warnc">${esc(t('Not linked (own plan): {x}', { x: own.map(a => a.section || a.ticker).join(', ') }))}</span>` : '') + `</div>`;
     }
+  } else if (comb && isExcluded(h)) {
+    html = `<div class="linkbox off">${t('This account is left out of the Σ All accounts plan, so it gets no tranches from it.')}
+      <div class="row" style="margin-top:6px"><button class="btn small ghost" data-include="${esc(planKey(h))}">➕ ${t('Include it in the Σ plan again')}</button></div></div>`;
   } else if (comb) {
     const accs = accountsOf(comb), tot = accs.reduce((a, x) => a + Math.floor(x.volume / 100), 0), mine = Math.floor(h.volume / 100);
     html = S.linked
@@ -1028,6 +1071,7 @@ function renderLinkInfo() {
     const el = $(id); el.innerHTML = html;
     el.querySelectorAll('[data-unlink]').forEach(b => b.onclick = () => unlinkPlan(''));
     el.querySelectorAll('[data-relink]').forEach(b => b.onclick = relinkPlan);
+    el.querySelectorAll('[data-include]').forEach(b => b.onclick = () => setIncluded(b.dataset.include, true));
   });
   // linked accounts take sizes from Σ: lock the inputs that only make sense on their own plan
   const lock = !!S.linked;
@@ -1469,6 +1513,7 @@ $('sellBase').onchange = () => { S.sellBase = $('sellBase').value; recalc(); };
 /* ---------------- Calculation ---------------- */
 function currentAvg() {
   const h = S.holdings[S.sel];
+  if (h && h.combined && hasExcl(h)) return combPos(h).avg;
   const usePrecise = S.precise && h && (h.verified || h.repaired) && isFinite(h.preciseAvg) && Math.abs(h.preciseAvg - h.avg) > 1e-9;
   return usePrecise ? h.preciseAvg : num($('avg'));
 }
@@ -1566,8 +1611,8 @@ function splitByHoldings(total, held) {
 // % tranches use each account's own lots (40% → 40% of every account); lot / Rp tranches are
 // shared out in proportion to holdings. P/L uses each account's own average price.
 function sellByAccount(SP, combined, sf, addLots, avgs) {
-  const accs = S.holdings.filter(h => !h.combined && h.ticker === combined.ticker && (h.sectionNo || 0) > 0 && h.volume > 0);
-  if (accs.length < 2) return null;
+  const accs = accountsOf(combined);
+  if (!accs.length || allAccountsOf(combined).length < 2) return null;
   const held = accs.map((a, i) => Math.floor(a.volume / 100) + (addLots ? addLots[i] || 0 : 0));
   const left = held.slice(), rows = accs.map((a, i) => ({ name: a.section || a.ticker, owner: a.owner || '', avg: avgs && isFinite(avgs[i]) ? avgs[i] : isFinite(a.preciseAvg) ? a.preciseAvg : a.avg, held: held[i], lots: 0, net: 0, cost: 0, tr: [], fee: feeOf(a).sell / 100 }));
   // every tranche (lots, %, Rp or leftover) is split on the running combined total, so a ladder
@@ -2277,7 +2322,7 @@ async function buildWorkbook() {
       used.add(n.toLowerCase()); return n;
     };
     const accList = [];
-    accountsOf(selH).forEach(h => {
+    accountsOf(selH).forEach(h => {   // left-out accounts get no sheets
       const stored = S.plans && S.plans[planKey(h)];
       const linked = !(stored && stored.linked === false);
       const plan = linked ? derivedPlan(selH, h) : stored;

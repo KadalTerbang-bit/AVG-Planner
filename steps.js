@@ -29,8 +29,9 @@
   /* ---------- engine ---------- */
   function startOf(h) {
     const sel = h === curH();
-    const avg = sel ? currentAvg() : (S.precise && isFinite(h.preciseAvg) ? h.preciseAvg : h.avg);
-    const sh = sel ? num($('shares')) : h.volume;
+    const P = !sel && h.combined && hasExcl(h) ? combPos(h) : null;
+    const avg = sel ? currentAvg() : P ? P.avg : (S.precise && isFinite(h.preciseAvg) ? h.preciseAvg : h.avg);
+    const sh = sel ? num($('shares')) : P ? P.volume : h.volume;
     return { sh: isFinite(sh) ? sh : 0, avg: isFinite(avg) ? avg : 0, cash: num($('cash')), close: sel ? num($('close')) : h.close };
   }
   function feesOf(h) { if (!h) return { buy: parseFloat($('bfee').value) || 0, sell: parseFloat($('sfee').value) || 0 }; return feeOf(h); }
@@ -94,6 +95,10 @@
   // the plan shown for the selected holding: own steps, or (linked account) its share of Σ's steps
   function context() {
     const h = curH(), comb = parentCombined(h), own = store() && S.stepsOwn[keyOf(h)];
+    if (h && comb && !own && isExcluded(h)) {
+      const steps = ownSteps(comb).map(s => ({ id: s.id, side: s.side, open: s.open, max: { v: '', mode: 'pct' }, tgt: { net: '', profit: '' }, tranches: [] }));
+      return { h, comb, linked: true, excluded: true, steps, sim: simulate(steps, Object.assign(startOf(h), { cash: NaN }), feesOf(h)) };
+    }
     if (h && comb && !own) {
       const cs = ownSteps(comb), csim = simulate(cs, startOf(comb), feeOf(comb)), pa = perAccount(csim, comb);
       const idx = accountsOf(comb).indexOf(h);
@@ -103,7 +108,7 @@
       return { h, comb, linked: true, steps, sim: simulate(steps, Object.assign(startOf(h), { cash: NaN }), feesOf(h)) };
     }
     const steps = ownSteps(h), sim = simulate(steps, startOf(h || {}), feesOf(h));
-    return { h, comb, linked: false, steps, sim, pa: h && h.combined && accountsOf(h).length >= 2 ? perAccount(sim, h) : null };
+    return { h, comb, linked: false, steps, sim, pa: h && h.combined && allAccountsOf(h).length >= 2 && accountsOf(h).length ? perAccount(sim, h) : null };
   }
 
   /* ---------- view ---------- */
@@ -122,11 +127,14 @@
       : `<b>${esc($('tk').value || t('Manual entry'))}</b>`;
     $('stStart').innerHTML = t('Start: <b>{l} lot</b> · avg <b>{a}</b> · fees {b}% / {s}%', { l: lotsTxt(st0.sh), a: nf(st0.avg, 2), b: nf(f.buy, 4), s: nf(f.sell, 4) });
     if (document.activeElement !== $('stCash')) $('stCash').value = $('cash').value;
-    $('stLink').innerHTML = linked
+    $('stLink').innerHTML = CTX.excluded
+      ? `<div class="linkbox off">${t('This account is left out of the Σ All accounts plan, so it gets no tranches from it.')}<div class="row" style="margin-top:6px"><button class="btn small ghost" id="stInclude">➕ ${t('Include it in the Σ plan again')}</button></div></div>`
+      : linked
       ? `<div class="linkbox">🔗 ${t('This account follows the Σ All accounts step plan with its share of every tranche. Change the steps on Σ All accounts.')}
          <div class="row" style="margin-top:6px"><button class="btn small ghost" id="stUnlink">✂ ${t('Unlink and plan this account on its own')}</button></div></div>`
       : comb ? `<div class="linkbox off">${t('This account has its own step plan.')}<div class="row" style="margin-top:6px"><button class="btn small ghost" id="stRelink">🔗 ${t('Link to Σ All accounts again')}</button></div></div>`
-      : h && h.combined && CTX.pa ? `<div class="linkbox">🔗 ${t('Every step is shared out to the accounts by their holding at that point; each account uses its own fees and average.')}</div>` : '';
+      : h && h.combined && allAccountsOf(h).length >= 2 ? `<div class="linkbox">🔗 ${t('Every step is shared out to the ticked accounts by their holding at that point; each account uses its own fees and average. Untick an account to leave it out.')}${inclusionHtml(h)}</div>` : '';
+    const inc = $('stInclude'); if (inc) inc.onclick = () => setIncluded(keyOf(h), true);
     const ul = $('stUnlink'); if (ul) ul.onclick = () => { S.stepsOwn[keyOf(h)] = true; store()[keyOf(h)] = CTX.steps.map(s => JSON.parse(JSON.stringify(s))); save(); render(); };
     const rl = $('stRelink'); if (rl) rl.onclick = () => { if (!confirm(t('Link this account to Σ All accounts again? Its own step plan is replaced by its share of the Σ steps.'))) return; delete S.stepsOwn[keyOf(h)]; save(); render(); };
 
@@ -178,7 +186,7 @@
     if (!CTX) return;
     const view = $('stepsView'); if (!view || view.style.display === 'none') return;
     const ownList = CTX.linked ? null : ownSteps(CTX.h);
-    if (!CTX.linked) { CTX.steps = ownList; CTX.sim = simulate(ownList, startOf(CTX.h || {}), feesOf(CTX.h)); CTX.pa = CTX.h && CTX.h.combined && accountsOf(CTX.h).length >= 2 ? perAccount(CTX.sim, CTX.h) : null; }
+    if (!CTX.linked) { CTX.steps = ownList; CTX.sim = simulate(ownList, startOf(CTX.h || {}), feesOf(CTX.h)); CTX.pa = CTX.h && CTX.h.combined && allAccountsOf(CTX.h).length >= 2 && accountsOf(CTX.h).length ? perAccount(CTX.sim, CTX.h) : null; }
     const { sim, pa } = CTX;
     sim.res.forEach((r, si) => {
       const b = r.before, a = r.after, buy = r.side === 'buy';

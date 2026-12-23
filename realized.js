@@ -67,10 +67,10 @@
     const date = new Date().toISOString().slice(0, 10);
     const single = h && !h.combined ? (h.section || '') : '';
     const singleOwner = h && !h.combined ? (h.owner || '') : '';
-    const accs = h && h.combined ? S.holdings.filter(x => !x.combined && x.ticker === h.ticker && (x.sectionNo || 0) > 0 && x.volume > 0) : [];
+    const accs = h && h.combined ? accountsOf(h) : [];
     const out = [];
     if (what !== 'sell' && L.B && L.B.act.length) {
-      if (accs.length >= 2) {
+      if (accs.length >= 1 && h.combined) {
         // buys for the combined line are shared out in proportion to each account's holding
         const held = accs.map(a => Math.floor(a.volume / 100)), got = held.map(() => 0);
         let cum = 0;
